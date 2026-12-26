@@ -29,3 +29,17 @@ Use `prompts/incident.md` for incident investigations, not this file.
   and resolve only when verified. Keep the PR description current.
 - If a check fails, diagnose the observed failure; do not hide it, rename it,
   or charge for a run with a known precondition failure.
+
+## Repeat until the change fits
+
+1. Name the user-visible behavior and the smallest component that can own it.
+   Ask what could be deleted if the existing CLI, shell or database did its job.
+2. Test the real boundary, including failure and cancellation where relevant.
+   Run `make check`. Every Go line counts toward 3,000, including tests.
+3. Review the whole diff from the PR base. Trace task → model → command →
+   evidence → cleanup. Reject a second owner, provider-specific orchestration,
+   hidden policy, unexplained indirection or a regression traded for line count.
+   Record what was removed and which behavior checks remain.
+4. If either review fails, simplify the failing path and repeat both reviews.
+   Run `make verify` on a Docker host and check CI for the published revision.
+   Treat unverified behavior as open. Do not infer live performance from CI.

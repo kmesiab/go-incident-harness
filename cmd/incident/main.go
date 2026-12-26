@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -24,60 +25,81 @@ func main() {
 		os.Exit(1)
 	}
 }
-func execute(ctx context.Context, args []string, out, errOut io.Writer) error {
-	a, e := parseArgs(args, out, errOut)
-	if e != nil || a.help {
-		return e
-	}
-	if a.command == cmdReport || a.command == cmdReplay {
-		return readStored(ctx, a, out)
-	}
-	c, e := config.Load(a.config)
-	if e != nil {
-		return e
-	}
-	svc, e := application.New(c)
-	if e != nil {
-		return e
-	}
-	switch a.command {
-	case cmdValidate:
-		_, e = fmt.Fprintln(out, "configuration valid")
-		return e
-	case cmdRun:
-		_, e := svc.Run(ctx, application.RunRequest{
-			Event:   a.event,
-			Task:    a.task,
-			Approve: engine.CommandApproval(os.Stdin, errOut),
-			OnStarted: func(id string) error {
-				_, err := fmt.Fprintf(out, "run_id=%s\n", id)
-				return err
-			},
-			OnFinished: func(id, status string) error {
-				_, err := fmt.Fprintf(out, "run_id=%s status=%s\n", id, status)
-				return err
-			},
-		})
-		return e
-	default:
-		return errors.New("unknown subcommand")
-	}
-}
 
-func readStored(ctx context.Context, a arguments, out io.Writer) error {
-	cfg, err := config.LoadMemory(a.config)
+const usage = "usage: incident {validate|run|report|replay} [flags]"
+
+func execute(ctx context.Context, args []string, out, errOut io.Writer) error {
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	cmd := args[0]
+	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	flags.SetOutput(errOut)
+	path := flags.String("config", "harness.yaml", "operator YAML configuration")
+	var req application.RunRequest
+	var id string
+	switch cmd {
+	case "help", "--help", "-h":
+		if len(args) != 1 {
+			return errors.New(usage)
+		}
+		_, err := fmt.Fprintln(out, usage)
+		return err
+	case "run":
+		flags.StringVar(&req.Event, "event", "", "incident JSON file")
+		flags.StringVar(&req.Task, "task", "", "incident assignment")
+	case "report", "replay":
+		flags.StringVar(&id, "run-id", "", "independent run identifier")
+	case "validate":
+	default:
+		return errors.New(usage)
+	}
+	if err := flags.Parse(args[1:]); err != nil {
+		if err == flag.ErrHelp {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("unexpected positional arguments")
+	}
+	if cmd == "report" || cmd == "replay" {
+		return readStored(ctx, *path, cmd, id, out)
+	}
+	cfg, err := config.Load(*path)
 	if err != nil {
 		return err
 	}
-	if a.command == cmdReport {
-		report, err := application.Report(ctx, cfg, a.runID)
+	if cmd == "validate" {
+		_, err = fmt.Fprintln(out, "configuration valid")
+		return err
+	}
+	req.Approve = engine.CommandApproval(os.Stdin, errOut)
+	req.OnStarted = func(id string) error {
+		_, err := fmt.Fprintf(out, "run_id=%s\n", id)
+		return err
+	}
+	req.OnFinished = func(id, status string) error {
+		_, err := fmt.Fprintf(out, "run_id=%s status=%s\n", id, status)
+		return err
+	}
+	_, err = application.Run(ctx, cfg, req)
+	return err
+}
+func readStored(ctx context.Context, path, cmd, id string, out io.Writer) error {
+	cfg, err := config.LoadMemory(path)
+	if err != nil {
+		return err
+	}
+	if cmd == "report" {
+		report, err := application.Report(ctx, cfg, id)
 		if err != nil {
 			return err
 		}
 		_, err = fmt.Fprintln(out, report)
 		return err
 	}
-	events, err := application.Replay(ctx, cfg, a.runID)
+	events, err := application.Replay(ctx, cfg, id)
 	if err != nil {
 		return err
 	}

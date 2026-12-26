@@ -1,12 +1,12 @@
-// Package application owns the investigation use cases and their resource
-// lifecycle. The CLI supplies operator input and presents the results.
 package application
 
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 
 	"github.com/kmesiab/go-incident-harness/internal/config"
@@ -21,99 +21,81 @@ var runIDRE = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$")
 
 func ValidRunID(id string) bool { return runIDRE.MatchString(id) }
 
-// Service uses the configured services. Validation opens neither Docker nor
-// the evidence database and does not resolve credentials.
-type Service struct {
-	cfg config.Config
-}
-
-func New(cfg config.Config) (*Service, error) {
-	if err := contract.ValidateWorkerSpec(cfg.WorkerSpec()); err != nil {
-		return nil, err
-	}
-	return &Service{cfg: cfg}, nil
-}
-
 type RunRequest struct {
-	Event      string
-	Task       string
-	Approve    engine.Approval
-	OnStarted  func(string) error
-	OnFinished func(id, status string) error
+	Event, Task string
+	Approve     engine.Approval
+	OnStarted   func(string) error
+	OnFinished  func(id, status string) error
 }
 
-func (s *Service) Run(ctx context.Context, req RunRequest) (contract.RunResult, error) {
-	c := s.cfg
+func Run(ctx context.Context, c config.Config, req RunRequest) (contract.RunResult, error) {
+	var empty contract.RunResult
 	assignment, err := config.Assignment(req.Event, req.Task)
 	if err != nil {
-		return contract.RunResult{}, err
+		return empty, err
 	}
-	workerSpec, key, err := c.ResolveRun()
+	w, key, err := c.ResolveRun()
 	if err != nil {
-		return contract.RunResult{}, err
+		return empty, err
 	}
-	// Normalize once at the application boundary for execution and provenance.
-	workerSpec = contract.DefaultWorkerSpec(workerSpec)
+
 	client, err := model.New(model.Config{
 		Endpoint: c.Agent.Endpoint, Model: c.Agent.Model, APIKey: key,
 		AllowLoopbackHTTP: c.Agent.AllowLoopbackHTTP,
 	})
 	if err != nil {
-		return contract.RunResult{}, err
+		return empty, err
 	}
-	if err := contract.ValidateWorkerSpec(workerSpec); err != nil {
-		return contract.RunResult{}, err
+	if err := contract.ValidateWorkerSpec(w); err != nil {
+		return empty, err
 	}
 	db, err := memory.Open(c.Memory)
 	if err != nil {
-		return contract.RunResult{}, err
+		return empty, err
 	}
 	defer db.Close()
 	deps := engine.Dependencies{
-		Model:       client,
-		Environment: worker.New(),
-		Store:       db,
-		Sentinel:    engine.Sentinel{Mode: c.Sentinel, Approve: req.Approve},
-		OnStarted:   req.OnStarted,
+		Model: client, Environment: worker.New(), Store: db,
+		Sentinel:  engine.Sentinel{Mode: c.Sentinel, Approve: req.Approve},
+		OnStarted: req.OnStarted,
 	}
+	limits := c.Limits
 	instructions := c.TrustedInstructions()
-	digest := sha256.Sum256([]byte(instructions))
+
 	metadata := &contract.RunMetadata{
-		ModelID: c.Agent.Model, OperatorInstructionsSHA256: hex.EncodeToString(digest[:]),
-		Timeout: c.Limits.Timeout, MaxIterations: c.Limits.MaxIterations,
-		MaxTokens: c.Limits.MaxTokens, MaxOutputBytes: workerSpec.MaxOutputBytes,
-		WorkspaceScratchMiB: workerSpec.WorkspaceScratchMiB, TmpScratchMiB: workerSpec.TmpScratchMiB,
-		ConfiguredImage: workerSpec.Image,
+		ModelID: c.Agent.Model, OperatorInstructionsSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(instructions))),
+		Timeout: limits.Timeout, MaxIterations: limits.MaxIterations,
+		MaxTokens: limits.MaxTokens, MaxOutputBytes: w.MaxOutputBytes,
+		WorkspaceScratchMiB: w.WorkspaceScratchMiB, TmpScratchMiB: w.TmpScratchMiB,
+		ConfiguredImage: w.Image,
 	}
-	for _, repo := range workerSpec.Repositories {
+	for _, repo := range w.Repositories {
 		metadata.Repositories = append(metadata.Repositories, contract.ConfiguredRevision{Name: repo.Name, Revision: repo.Revision})
 	}
 	spec := engine.Spec{
-		Worker: workerSpec, Instructions: instructions, Task: assignment, Metadata: metadata,
-		Timeout: c.Limits.Timeout, MaxIterations: c.Limits.MaxIterations,
-		MaxTokens: c.Limits.MaxTokens, Secrets: []string{key},
+		Worker: w, Instructions: instructions, Task: assignment, Metadata: metadata,
+		Timeout: limits.Timeout, MaxIterations: limits.MaxIterations,
+		MaxTokens: limits.MaxTokens, Secrets: []string{key},
 	}
 	result, err := engine.Run(ctx, deps, spec)
-	// Notify the caller before exporting. Export only a successfully finalized
-	// database record, even if notification fails.
-	if result.RunID != "" {
-		var notifyErr error
-		if req.OnFinished != nil {
-			notifyErr = req.OnFinished(result.RunID, string(result.Status))
-		}
-		err = errors.Join(err, notifyErr)
-		if result.Finalized {
-			err = errors.Join(err, writeReport(c.Output.Directory, result.RunID, result.Report))
-		}
+	if result.RunID != "" && req.OnFinished != nil {
+		err = errors.Join(err, req.OnFinished(result.RunID, string(result.Status)))
+	}
+
+	if result.Finalized {
+		err = errors.Join(err, writeReport(c.Output.Directory, result.RunID, result.Report))
 	}
 	return result, err
 }
 
-func Report(ctx context.Context, cfg config.Memory, id string) (string, error) {
+func reader(cfg config.Memory, id string) (memory.Reader, error) {
 	if !ValidRunID(id) {
-		return "", errors.New("valid --run-id required")
+		return nil, errors.New("valid --run-id required")
 	}
-	db, err := memory.OpenReadOnly(cfg)
+	return memory.OpenReadOnly(cfg)
+}
+func Report(ctx context.Context, cfg config.Memory, id string) (string, error) {
+	db, err := reader(cfg, id)
 	if err != nil {
 		return "", err
 	}
@@ -121,15 +103,43 @@ func Report(ctx context.Context, cfg config.Memory, id string) (string, error) {
 	run, err := db.Get(ctx, id)
 	return run.Report, err
 }
-
 func Replay(ctx context.Context, cfg config.Memory, id string) ([]contract.Event, error) {
-	if !ValidRunID(id) {
-		return nil, errors.New("valid --run-id required")
-	}
-	db, err := memory.OpenReadOnly(cfg)
+	db, err := reader(cfg, id)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
 	return db.Events(ctx, id)
+}
+
+// writeReport preserves the authoritative report from SQLite as a separate
+// owner-readable file. Publish only after the temporary file is complete;
+// linking cannot overwrite an existing report or follow a destination symlink.
+func writeReport(dir, id, report string) error {
+	if !ValidRunID(id) {
+		return errors.New("invalid run ID")
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return errors.New("report directory must be a private directory (0700)")
+	}
+	file, err := os.CreateTemp(dir, ".report-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = file.WriteString(report)
+	if err == nil {
+		err = file.Sync()
+	}
+	if err = errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	return os.Link(file.Name(), filepath.Join(dir, id+".md"))
 }

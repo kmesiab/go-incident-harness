@@ -29,10 +29,9 @@ Direction: CLI → application → engine/config/model/worker/memory;
 engine → contract; model and worker → contract; memory → config/store/contract;
 config and store → contract. Contract has no internal dependencies. The CLI may
 use the existing Sentinel terminal-approval adapter; it must not invoke the
-engine directly. Infrastructure adapters never import one another. Go
-architecture tests enforce direct internal package imports, selected infrastructure
-import ownership, and CLI adapter use. They do not measure semantic cohesion or
-replace code review.
+engine directly. Infrastructure adapters never import one another. `make thin`
+checks direct production imports and infrastructure ownership using `go list`.
+Review CLI adapter use and semantic cohesion in the full diff.
 
 Use concrete types and existing interfaces. Add an interface only at a
 dependency boundary. Review function inputs, outputs and ownership.
@@ -78,7 +77,7 @@ Complete these phases in order. Parallel work requires agreed interfaces.
 | Phase | Required implementation | Acceptance evidence |
 | --- | --- | --- |
 | 1. Freeze behavior | Identify public CLI/YAML/tool schema and record actual prior benchmark revision. Separate contributor and runtime prompts. | Existing runtime prompt byte-for-byte unchanged; shipped configs reference it. |
-| 2. Establish boundaries | Application service owns composition/run/report/replay; CLI delegates. Engine separates command execution, budget, redaction, event recording. Worker separates image, lifecycle, checkout, inventory, transport, terminal. Model separates wire types, request encoding, response handling. | Review production code for cohesion, single ownership, no reverse dependencies; dependency check passes. No public schema/behavior change. |
+| 2. Establish boundaries | Application package owns composition/run/report/replay; CLI delegates. Engine separates command execution, budget, redaction, event recording. Worker separates image, lifecycle, checkout, inventory, transport, terminal. Model separates wire types, request encoding, response handling. | Review production code for cohesion, single ownership, no reverse dependencies; dependency check passes. No public schema/behavior change. |
 | 3. Verify behavior | Test each concrete regression and boundary; inspect and remove assertions that only exercise test scaffolding. | Evidence log names useful tests and weak/deleted tests. Actual Docker CI exercises worker startup, Git provisioning, shell, Playwright, package install, and cleanup. |
 | 4. Review and release decision | Dedicated reviewer reads the diff and contract, identifies concrete violations; owner reviews unresolved findings. | Reply to each review thread, verify exact head CI, disclose remaining limitations. Do not declare enterprise qualification on this evidence. |
 

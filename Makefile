@@ -13,7 +13,7 @@ vet:
 	$(GO) vet ./...
 race:
 	$(GO) test -race ./...
-check: fmt-check vet race build
+check: thin fmt-check vet race build
 worker-image:
 	"$(DOCKER)" build -t $(IMAGE) .
 browser-image:
@@ -28,7 +28,7 @@ integration: build worker-image browser-image
 
 .PHONY: fmt-check vuln-check inventory
 fmt-check:
-	@test -z "$$(gofmt -l cmd internal)" || (echo "Go formatting check failed"; exit 1)
+	@test -z "$$(gofmt -l .)" || (echo "Go formatting check failed"; exit 1)
 vuln-check:
 	$(GO) run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
 inventory:
@@ -40,3 +40,15 @@ enterprise-image:
 	"$(DOCKER)" build --target enterprise -t incident-worker:enterprise .
 enterprise-inventory: enterprise-image
 	"$(DOCKER)" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /workspace:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 --tmpfs /tmp:rw,nosuid,nodev --entrypoint /bin/bash incident-worker:enterprise -ec 'test "$$(id -u)" = 10001; for tool in git gh aws az terraform mongosh psql python3 curl jq rg; do command -v "$$tool"; done; az version; terraform version; mongosh --version'
+
+.PHONY: thin verify
+# Count every physical Go line including tests, tags, comments and local additions.
+thin:
+	@find . -name .git -prune -o -name '*.go' -type f -exec awk 'END {print NR}' {} + | \
+		awk '{total+=$$1} END {print total " / 3000 Go lines"; exit (total==0 || total>3000)}'
+	@$(GO) list -f '{{.ImportPath}} {{join .Imports " "}}' ./... | awk -f .github/dependencies.awk
+
+verify: check
+	@for cfg in harness.example.yaml benchmarks/weird-earth/*.yaml; do bin/incident validate --config "$$cfg" || exit 1; done
+	$(GO) test -run '^$$' -tags=docker_integration ./tests/integration
+	$(MAKE) integration

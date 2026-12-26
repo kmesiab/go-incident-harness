@@ -1,7 +1,4 @@
-// Package store persists sanitized incident evidence in a private SQLite database.
-// The operator must secure the database directory and backups. This is not a
-// tamper-proof audit log: digests detect accidental corruption, not an attacker
-// who can rewrite both the database and its hashes.
+// Package store persists sanitized evidence in private SQLite files.
 package store
 
 import (
@@ -9,7 +6,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,14 +27,45 @@ var ErrIncomplete = errors.New("run is not finished")
 
 type Store struct{ db *sql.DB }
 
-var _ contract.Store = (*Store)(nil)
-
-// New opens the database, applying transactional schema migrations. A single
-// connection serializes local writes; SQLite coordinates independent processes.
-func New(path string) (*Store, error) { return open(path, false) }
-
-// OpenReadOnly opens an existing database without schema changes or creation.
+func New(path string) (*Store, error)          { return open(path, false) }
 func OpenReadOnly(path string) (*Store, error) { return open(path, true) }
+func (s *Store) Close() error                  { return s.db.Close() }
+
+func checkFiles(path string, readOnly bool) error {
+	parent := filepath.Dir(path)
+	if !readOnly {
+		if err := os.MkdirAll(parent, 0700); err != nil {
+			return err
+		}
+	}
+	canonical, err := filepath.EvalSymlinks(parent)
+	dir, statErr := os.Stat(parent)
+	if err != nil || statErr != nil || canonical != parent || dir.Mode().Perm()&0022 != 0 {
+		return errors.New("unsafe or unavailable database directory")
+	}
+	if !readOnly {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+		if err == nil {
+			err = f.Close()
+		}
+		if err != nil && !os.IsExist(err) {
+			return err
+		}
+	}
+	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
+		info, err := os.Lstat(path + suffix)
+		if os.IsNotExist(err) {
+			if suffix == "" {
+				return ErrNotFound
+			}
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+			return errors.New("database must be a private regular file (0600)")
+		}
+	}
+	return nil
+}
 
 func open(path string, readOnly bool) (*Store, error) {
 	if strings.TrimSpace(path) == "" {
@@ -48,122 +75,54 @@ func open(path string, readOnly bool) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	parent := filepath.Dir(path)
-	if !readOnly {
-		if err = os.MkdirAll(parent, 0700); err != nil {
-			return nil, err
-		}
-	}
-	canonical, err := filepath.EvalSymlinks(parent)
-	if err != nil {
+	if err = checkFiles(path, readOnly); err != nil {
 		return nil, err
 	}
-	if canonical != parent {
-		return nil, errors.New("database directory may not contain symlinks")
-	}
-	info, err := os.Stat(parent)
-	if err != nil {
-		return nil, err
-	}
-	if info.Mode().Perm()&0022 != 0 {
-		return nil, errors.New("database directory is group/world writable")
-	}
-	if info, err = os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		if readOnly {
-			return nil, ErrNotFound
-		}
-		f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-		if e != nil && !errors.Is(e, os.ErrExist) {
-			return nil, e
-		}
-		if f != nil {
-			if e = f.Close(); e != nil {
-				return nil, e
-			}
-		}
-	} else if err != nil {
-		return nil, err
-	}
-	info, err = os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("database must be a private regular file (0600)")
-	}
-	// Reject unsafe SQLite sidecars before SQLite opens them.
-	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
-		if i, e := os.Lstat(path + suffix); e == nil {
-			if !i.Mode().IsRegular() || i.Mode().Perm()&0077 != 0 {
-				return nil, errors.New("unsafe database sidecar")
-			}
-		} else if !errors.Is(e, os.ErrNotExist) {
-			return nil, e
-		}
-	}
-	uri := url.URL{Scheme: "file", Path: path}
-	q := uri.Query()
-	q.Add("_pragma", "busy_timeout(5000)")
-	q.Add("_pragma", "foreign_keys(ON)")
-	q.Add("_pragma", "synchronous(FULL)")
+	q := "_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(FULL)"
 	if readOnly {
-		q.Set("mode", "ro")
+		q += "&mode=ro"
 	} else {
-		q.Set("_txlock", "immediate")
+		q += "&mode=rw&_txlock=immediate"
 	}
-	uri.RawQuery = q.Encode()
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: q}
 	db, err := sql.Open(contract.StorageDriverSQLite, uri.String())
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if readOnly {
-		var v int
-		err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v)
-		if err == nil && v != 1 {
-			err = fmt.Errorf("unsupported database schema version %d", v)
-		}
-	} else {
-		err = migrate(ctx, db)
-	}
-	if err != nil {
+	if err = initSchema(db, readOnly); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return &Store{db}, nil
 }
-func migrate(ctx context.Context, db *sql.DB) error {
+
+func initSchema(db *sql.DB, readOnly bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var v int
-	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
+	var version int
+	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	switch v {
-	case 0:
+	if version == 0 && !readOnly {
 		if _, err = tx.ExecContext(ctx, schema); err != nil {
 			return err
 		}
-	case 1:
-	default:
-		return fmt.Errorf("unsupported database schema version %d", v)
+	} else if version != 1 {
+		return fmt.Errorf("unsupported database schema version %d", version)
 	}
 	return tx.Commit()
 }
-func (s *Store) Close() error  { return s.db.Close() }
-func digest(p []byte) string   { v := sha256.Sum256(p); return hex.EncodeToString(v[:]) }
-func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
+func digest(p []byte) string { return fmt.Sprintf("%x", sha256.Sum256(p)) }
 func (s *Store) Append(ctx context.Context, e contract.Event) error {
-	if e.RunID == "" || e.Sequence < 1 || !e.Kind.Valid() || e.At.IsZero() {
+	if e.RunID == "" || e.Sequence < 1 || !e.Kind.Valid() || e.At.IsZero() || (e.Sequence == 1) != (e.Kind == contract.EventStarted) {
 		return errors.New("invalid event")
-	}
-	if (e.Sequence == 1) != (e.Kind == contract.EventStarted) {
-		return errors.New("only the first event may start a run")
 	}
 	p, err := json.Marshal(e)
 	if err != nil {
@@ -175,30 +134,29 @@ func (s *Store) Append(ctx context.Context, e contract.Event) error {
 	}
 	defer tx.Rollback()
 	if e.Sequence == 1 {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO runs(id,started_at) VALUES(?,?)`, e.RunID, stamp(e.At)); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO runs(id,started_at) VALUES(?,?)", e.RunID, e.At.UTC().Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 	}
-	var n int
-	var status contract.RunStatus
-	if err = tx.QueryRowContext(ctx, `SELECT last_sequence,status FROM runs WHERE id=?`, e.RunID).Scan(&n, &status); err != nil {
+	// Reserve the next sequence in the same transaction as the payload.
+	var seq int
+	err = tx.QueryRowContext(ctx, `UPDATE runs SET last_sequence=last_sequence+1
+ WHERE id=? AND status='running' AND last_sequence=? RETURNING last_sequence`, e.RunID, e.Sequence-1).Scan(&seq)
+	if err != nil {
 		return err
 	}
-	if status != contract.StatusRunning || e.Sequence != n+1 {
-		return errors.New("event sequence mismatch or run already finalized")
-	}
-	var evidence any
-	if e.Result != nil && e.Result.EvidenceID != "" {
+	var evidence string
+	if e.Result != nil {
 		evidence = e.Result.EvidenceID
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO events(run_id,sequence,kind,payload,sha256,evidence_id) VALUES(?,?,?,?,?,?)`, e.RunID, e.Sequence, e.Kind, p, digest(p), evidence); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE runs SET last_sequence=? WHERE id=?`, e.Sequence, e.RunID); err != nil {
+	_, err = tx.ExecContext(ctx, `INSERT INTO events(run_id,sequence,kind,payload,sha256,evidence_id)
+ VALUES(?,?,?,?,?,NULLIF(?,''))`, e.RunID, seq, e.Kind, p, digest(p), evidence)
+	if err != nil {
 		return err
 	}
 	return tx.Commit()
 }
+
 func (s *Store) Finish(ctx context.Context, r contract.RunResult) error {
 	if r.RunID == "" || !r.Status.Terminal() || r.FinishedAt.IsZero() {
 		return errors.New("invalid final result")
@@ -207,97 +165,67 @@ func (s *Store) Finish(ctx context.Context, r contract.RunResult) error {
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, id := range r.EvidenceIDs {
-		var n int
-		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM events WHERE run_id=? AND evidence_id=?`, r.RunID, id).Scan(&n); err != nil {
-			return err
-		}
-		if n != 1 {
-			return fmt.Errorf("final report references unknown evidence")
-		}
-	}
-	res, err := tx.ExecContext(ctx, `UPDATE runs SET status=?,result_json=?,report_sha256=? WHERE id=? AND status=?`, r.Status, p, digest(p), r.RunID, contract.StatusRunning)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return errors.New("run missing or already finalized")
-	}
-	return tx.Commit()
+	// Finalize only if every referenced evidence ID belongs to this run.
+	var id string
+	return s.db.QueryRowContext(ctx, `UPDATE runs SET status=?,result_json=?,report_sha256=?
+ WHERE id=? AND status='running' AND NOT EXISTS (
+ SELECT value FROM json_each(?, '$.evidence_ids') EXCEPT
+ SELECT evidence_id FROM events WHERE run_id=runs.id
+ ) RETURNING id`, r.Status, p, digest(p), r.RunID, string(p)).Scan(&id)
 }
-func (s *Store) Get(ctx context.Context, id string) (contract.RunResult, error) {
-	var r contract.RunResult
+
+func (s *Store) Get(ctx context.Context, id string) (r contract.RunResult, err error) {
 	var p []byte
-	var h sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT result_json,report_sha256 FROM runs WHERE id=?`, id).Scan(&p, &h)
-	if errors.Is(err, sql.ErrNoRows) {
+	var hash sql.NullString
+	err = s.db.QueryRowContext(ctx, "SELECT result_json,report_sha256 FROM runs WHERE id=?", id).Scan(&p, &hash)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return r, ErrNotFound
-	}
-	if err != nil {
+	case err != nil:
 		return r, err
-	}
-	if len(p) == 0 {
+	case len(p) == 0:
 		return r, ErrIncomplete
-	}
-	if digest(p) != h.String {
+	case digest(p) != hash.String:
 		return r, errors.New("report digest mismatch")
 	}
-	err = json.Unmarshal(p, &r)
-	if r.RunID != id && err == nil {
+	if err = json.Unmarshal(p, &r); err == nil && r.RunID != id {
 		err = errors.New("report run ID mismatch")
 	}
 	return r, err
 }
-func decode(p []byte, h string) (contract.Event, error) {
-	var e contract.Event
-	if digest(p) != h {
-		return e, errors.New("event digest mismatch")
-	}
-	err := json.Unmarshal(p, &e)
-	return e, err
-}
+
 func (s *Store) Events(ctx context.Context, id string) ([]contract.Event, error) {
-	var count int
-	if err := s.db.QueryRowContext(ctx, `SELECT last_sequence FROM runs WHERE id=?`, id).Scan(&count); errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	} else if err != nil {
-		return nil, err
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT payload,sha256 FROM events WHERE run_id=? AND sequence<=? ORDER BY sequence`, id, count)
+	rows, err := s.db.QueryContext(ctx, `SELECT last_sequence,payload,sha256 FROM runs
+ LEFT JOIN events ON runs.id=events.run_id WHERE runs.id=? ORDER BY sequence`, id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	result := make([]contract.Event, 0)
+	var events []contract.Event
+	var count int
 	for rows.Next() {
 		var p []byte
-		var h string
-		if err = rows.Scan(&p, &h); err != nil {
+		var hash string
+		var e contract.Event
+		if err = rows.Scan(&count, &p, &hash); err != nil {
 			return nil, err
 		}
-		e, err := decode(p, h)
-		if err != nil {
-			return nil, err
+		if digest(p) != hash {
+			return nil, errors.New("event digest mismatch")
 		}
-		if e.RunID != id || e.Sequence != len(result)+1 {
-			return nil, errors.New("event ordering mismatch")
+		if json.Unmarshal(p, &e) != nil || e.RunID != id || e.Sequence != len(events)+1 {
+			return nil, errors.New("invalid event or ordering")
 		}
-		result = append(result, e)
+		events = append(events, e)
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(result) != count {
+	if len(events) == 0 {
+		return nil, ErrNotFound
+	}
+	if len(events) != count {
 		return nil, errors.New("missing events")
 	}
-	return result, nil
+	return events, nil
 }

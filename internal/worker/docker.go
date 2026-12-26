@@ -1,82 +1,187 @@
-// Package worker provisions an isolated disposable Docker CLI workstation.
-// The operator must configure a trusted Docker daemon, image and network;
-// Docker network selection is not a substitute for egress ACLs. Read-only
-// provider permissions are external to this layer. Workload secrets passed as
-// environment variables are visible to worker code and daemon administrators.
-// On abrupt host termination (SIGKILL or daemon outage), use the worker label
-// to identify and remove an orphan: docker ps -a --filter label=incident.harness.worker=true.
-// Explicitly revoke external credentials independently of container cleanup.
 package worker
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/kmesiab/go-incident-harness/internal/contract"
 )
 
-// Docker uses the Docker CLI rather than a privileged engine inside the worker.
 type Docker struct{}
 
 func New() *Docker { return &Docker{} }
 
-// Provision owns worker setup and cleanup until ownership transfers to the caller.
-func (d *Docker) Provision(ctx context.Context, spec contract.WorkerSpec) (_ contract.Worker, err error) {
-	if err := contract.ValidateWorkerSpec(spec); err != nil {
+type container struct {
+	name, imageProvenance string
+	spec                  contract.WorkerSpec
+	revisions             map[string]string
+	gaps                  []string
+	closed                atomic.Bool
+}
+
+func (*Docker) Provision(ctx context.Context, s contract.WorkerSpec) (contract.Worker, error) {
+	s = contract.DefaultWorkerSpec(s)
+	if err := contract.ValidateWorkerSpec(s); err != nil {
 		return nil, err
 	}
-	spec = contract.DefaultWorkerSpec(spec)
-	if _, err := exec.LookPath(dockerCLI); err != nil {
-		return nil, fmt.Errorf("docker CLI unavailable: %w", err)
-	}
-	if err := validateNetwork(ctx, spec.Network); err != nil {
-		return nil, err
+	if s.Network != "none" {
+		network, err := checked(ctx, nil, "network", "inspect", "--format", "{{.Name}} {{.Driver}}", s.Network)
+		fields := strings.Fields(network)
+		if err != nil || len(fields) != 2 || fields[0] != s.Network || fields[1] == "host" || fields[1] == "null" {
+			return nil, errors.New("operator-managed network is unavailable or unsafe")
+		}
 	}
 	uid := "10001"
-	if spec.User == contract.WorkerUserRoot {
+	if s.User == "root" {
 		uid = "0"
 	}
-	image, provenance, err := prepareImage(ctx, spec.Image, spec.Packages, uid, spec.RunID)
+	image, provenance, err := prepareImage(ctx, s.Image, s.Packages, uid, s.RunID)
 	if err != nil {
 		return nil, err
 	}
-	spec.Image = image
-	name, err := newContainerName("incident-")
+	s.Image = image
+	c := &container{name: "incident-" + rand.Text(), spec: s, imageProvenance: provenance, revisions: map[string]string{}}
+	if err = c.start(ctx, uid); err == nil {
+		err = c.checkoutRepositories(ctx)
+	}
 	if err != nil {
-		return nil, err
-	}
-	c := &container{name: name, spec: spec, revisions: map[string]string{}, imageProvenance: provenance}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, c.Close())
-		}
-	}()
-	if err := c.start(ctx, uid); err != nil {
-		return nil, err
-	}
-	if err := c.initialize(ctx); err != nil {
-		return nil, err
-	}
-	if err := c.checkoutRepositories(ctx); err != nil {
-		return nil, err
+		return nil, errors.Join(err, c.Close())
 	}
 	return c, nil
 }
 
-func validateNetwork(ctx context.Context, network string) error {
-	// Inspect names, not just string patterns: host-network IDs can otherwise
-	// bypass a reserved alias check.
-	if network != contract.NetworkNone {
-		res, err := docker(ctx, contract.DefaultOutputBytes, "network", "inspect", "--format", "{{.Name}} {{.Driver}}", network)
-		fields := strings.Fields(res.Stdout)
-		if err != nil || res.ExitCode != 0 || len(fields) != 2 || fields[0] != network || fields[1] == contract.NetworkHost || fields[1] == "null" || fields[0] == contract.NetworkBridge || fields[0] == contract.NetworkHost || fields[0] == contract.NetworkNone {
-			return errors.New("operator-managed network is unavailable or unsafe")
+var proxyKeys = []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"}
+
+func (c *container) github() bool {
+	return c.spec.Env["GH_TOKEN"] != "" || c.spec.Env["GITHUB_TOKEN"] != ""
+}
+
+func (c *container) start(ctx context.Context, uid string) (err error) {
+	s := c.spec
+	args := []string{"run", "--no-healthcheck", "--log-driver=none", "--detach", "--name", c.name,
+		"--label", "incident.harness.worker=true", "--network", s.Network, "--user", uid + ":" + uid,
+		"--security-opt=no-new-privileges", "--workdir", s.Workspace, "--env", "HOME=" + s.Workspace,
+		"--init", "--pull=never", "--entrypoint=" + s.Shell}
+	if uid != "0" {
+		args = append(args, "--read-only", "--cap-drop=ALL",
+			"--tmpfs", fmt.Sprintf("/workspace:rw,nosuid,nodev,exec,size=%dm,uid=10001,gid=10001,mode=0700", s.WorkspaceScratchMiB),
+			"--tmpfs", fmt.Sprintf("/tmp:rw,nosuid,nodev,exec,size=%dm,mode=1777", s.TmpScratchMiB))
+	}
+	if s.RunID != "" {
+		args = append(args, "--label", "incident.harness.run="+s.RunID)
+	}
+	for _, key := range proxyKeys {
+		if _, ok := s.Env[key]; !ok {
+			args = append(args, "--env", key+"=")
 		}
+	}
+	check := "git --version"
+	if c.github() {
+		check += " && command -v gh >/dev/null 2>&1"
+		args = append(args, "--env", "GIT_CONFIG_COUNT=2",
+			"--env", "GIT_CONFIG_KEY_0=credential.helper", "--env", "GIT_CONFIG_VALUE_0=",
+			"--env", "GIT_CONFIG_KEY_1=credential.https://github.com.helper", "--env", "GIT_CONFIG_VALUE_1=!gh auth git-credential")
+	}
+	if len(s.Env) > 0 {
+		f, e := os.CreateTemp("", "incident-env-*")
+		if e != nil {
+			return e
+		}
+		defer func() { err = errors.Join(err, os.Remove(f.Name())) }()
+		for key, value := range s.Env {
+			if _, e = fmt.Fprintf(f, "%s=%s\n", key, value); e != nil {
+				return errors.Join(e, f.Close())
+			}
+		}
+		if e = f.Close(); e != nil {
+			return e
+		}
+		args = append(args, "--env-file", f.Name())
+	}
+	if _, err = checked(ctx, nil, append(args, s.Image, "-c", "exec sleep 86400000")...); err != nil {
+		return err
+	}
+	if _, err = c.exec(ctx, s.Workspace, s.Shell, "-c", check); err != nil {
+		return errors.New("mandatory Git baseline unavailable or configured GitHub token requires the gh credential helper")
 	}
 	return nil
 }
 
-var _ contract.Environment = (*Docker)(nil)
+func (c *container) exec(ctx context.Context, cwd string, args ...string) (string, error) {
+	return checked(ctx, nil, append([]string{"exec", "--workdir", cwd, c.name}, args...)...)
+}
+
+func (c *container) Close() error {
+	if c.closed.Swap(true) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, err := checked(ctx, nil, "rm", "--force", "--volumes", c.name)
+	if err != nil && !strings.Contains(err.Error(), "No such container") {
+		c.closed.Store(false)
+		return err
+	}
+	return nil
+}
+
+// Keep the two streams independent until redaction. Always drain excess.
+type bounded struct {
+	data      []byte
+	max       int
+	truncated bool
+}
+
+func (b *bounded) Write(p []byte) (int, error) {
+	n := min(len(p), b.max-len(b.data))
+	b.data = append(b.data, p[:n]...)
+	b.truncated = b.truncated || n < len(p)
+	return len(p), nil
+}
+
+func docker(ctx context.Context, input io.Reader, limit int, args ...string) (contract.Result, error) {
+	out, diag := &bounded{max: limit}, &bounded{max: limit}
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, out, diag
+	cmd.WaitDelay = 2 * time.Second
+	err := cmd.Run()
+	r := contract.Result{Stdout: string(out.data), Stderr: string(diag.data), Truncated: out.truncated || diag.truncated, ExitCode: cmd.ProcessState.ExitCode()}
+	if ctx.Err() != nil {
+		return r, ctx.Err()
+	}
+	if _, ok := err.(*exec.ExitError); ok {
+		err = nil
+	}
+	return r, err
+}
+
+var errExit = errors.New("docker command failed")
+
+func checked(ctx context.Context, input io.Reader, args ...string) (string, error) {
+	r, err := docker(ctx, input, contract.DefaultOutputBytes, args...)
+	if err != nil {
+		return "", err
+	}
+	if r.Truncated {
+		return "", fmt.Errorf("%s output truncated; diagnostics withheld", args[0])
+	}
+	if r.ExitCode != 0 {
+		msg := strings.TrimSpace(r.Stderr)
+		if args[0] == "build" && msg != "" {
+			return "", errors.New(msg)
+		}
+		if args[0] == "run" {
+			return "", fmt.Errorf("docker run failed (exit %d): %s", r.ExitCode, msg)
+		}
+		return "", fmt.Errorf("%w (exit %d): %s", errExit, r.ExitCode, msg)
+	}
+	return strings.TrimSpace(r.Stdout), nil
+}

@@ -28,7 +28,7 @@ credentials:
 ```
 
 Supported providers include AWS, Azure, GitHub, MongoDB, Twilio and PostgreSQL.
-See `internal/config/credentials.go` for accepted variable names. The harness
+See `internal/config/config.go` for accepted variable names. The harness
 does not obtain, renew or revoke these credentials.
 
 For GitHub HTTPS clones, the worker uses its GitHub CLI credential helper

@@ -25,7 +25,7 @@
   returning command results to the model or storing them. It is not a data
   loss prevention system. Nonsecret configured metadata, such as region and
   database hostname, remains visible. See
-  `internal/config/credentials.go` for the supported mappings.
+  `internal/config/config.go` for the supported mappings.
 - Restrict access to the SQLite database and reports. Encrypt, back up and
   delete them according to your retention policy.
 

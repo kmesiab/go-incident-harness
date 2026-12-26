@@ -4,19 +4,16 @@ package contract
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 )
 
-// ErrModelProtocol indicates a malformed model response eligible for correction within the configured run budgets.
 var ErrModelProtocol = errors.New("malformed model response")
-
-// ErrAppendNotStarted means a write transaction was not acquired and no
-// event write was attempted. Other append errors may leave the commit uncertain.
 var ErrAppendNotStarted = errors.New("event append not started")
 
-// Stable wire values shared by the engine, worker, and evidence store.
 type RunStatus string
 type EventKind string
+type SentinelMode string
 
 const (
 	StatusRunning         RunStatus = "running"
@@ -35,37 +32,26 @@ const (
 	EventReport           EventKind = "report"
 	EventProtocolRejected EventKind = "protocol_rejected"
 
-	WorkerWorkspace    = "/workspace"
-	WorkerShell        = "/bin/bash"
-	NetworkNone        = "none"
-	NetworkHost        = "host"
-	NetworkBridge      = "bridge"
-	NetworkDefault     = "default"
-	DefaultOutputBytes = 256 << 10
-	ToolUnavailable    = "unavailable"
+	WorkerWorkspace                            = "/workspace"
+	WorkerShell                                = "/bin/bash"
+	NetworkNone                                = "none"
+	NetworkHost, NetworkBridge, NetworkDefault = "host", "bridge", "default"
+	DefaultOutputBytes                         = 256 << 10
+	ToolUnavailable                            = "unavailable"
 
-	StorageDriverSQLite = "sqlite"
+	StorageDriverSQLite              = "sqlite"
+	SentinelAuto        SentinelMode = "auto"
+	SentinelPrompt      SentinelMode = "prompt"
+	WorkerUserRoot                   = "root"
+	WorkerUserIncident               = "incident"
 )
 
-// Valid reports whether this kind is part of the persisted event vocabulary.
 func (k EventKind) Valid() bool {
-	switch k {
-	case EventStarted, EventInventory, EventCommand, EventCommandApproval,
-		EventResult, EventJobResult, EventJobReleased, EventJobReleaseFailed, EventReport, EventProtocolRejected:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains([]EventKind{EventStarted, EventInventory, EventCommand, EventCommandApproval, EventResult,
+		EventJobResult, EventJobReleased, EventJobReleaseFailed, EventReport, EventProtocolRejected}, k)
 }
-
-// Terminal identifies states permitted at finalization.
 func (s RunStatus) Terminal() bool {
-	switch s {
-	case StatusComplete, StatusIncomplete, StatusBudgetExhausted:
-		return true
-	default:
-		return false
-	}
+	return s == StatusComplete || s == StatusIncomplete || s == StatusBudgetExhausted
 }
 
 type Repository struct {
@@ -74,14 +60,6 @@ type Repository struct {
 	Description string `yaml:"description" json:"description"`
 	Revision    string `yaml:"revision,omitempty" json:"revision,omitempty"`
 }
-type SentinelMode string
-
-const (
-	SentinelAuto       SentinelMode = "auto"
-	SentinelPrompt     SentinelMode = "prompt"
-	WorkerUserRoot                  = "root"
-	WorkerUserIncident              = "incident"
-)
 
 func (m SentinelMode) Validate() error {
 	if m != "" && m != SentinelAuto && m != SentinelPrompt {
@@ -91,24 +69,13 @@ func (m SentinelMode) Validate() error {
 }
 
 type WorkerSpec struct {
-	RunID        string
-	Image        string
-	User         string
-	Workspace    string
-	Shell        string
-	Network      string
-	Tools        []string
-	Packages     []string
-	Repositories []Repository
-	// Scratch quotas apply to the nonroot worker only; zero means omitted.
-	WorkspaceScratchMiB int64
-	TmpScratchMiB       int64
-	// Env contains only explicitly authorized worker environment values.
-	Env map[string]string
-	// PublicEnvKeys names operator-resolved nonsecret configuration metadata
-	// (e.g. region and port). Unclassified values are redacted by default.
-	PublicEnvKeys  []string
-	MaxOutputBytes int
+	RunID, Image, User, Workspace, Shell, Network string
+	Tools, Packages                               []string
+	Repositories                                  []Repository
+	WorkspaceScratchMiB, TmpScratchMiB            int64
+	Env                                           map[string]string
+	PublicEnvKeys                                 []string // unclassified values must be redacted
+	MaxOutputBytes                                int
 }
 type Inventory struct {
 	Environment            string            `json:"environment,omitempty"`
@@ -122,24 +89,18 @@ type Command struct {
 	CWD   string `json:"cwd"`
 }
 type Result struct {
-	Stdout    string        `json:"stdout"`
-	Stderr    string        `json:"stderr"`
-	ExitCode  int           `json:"exit_code"`
-	Duration  time.Duration `json:"duration_ns"`
-	Truncated bool          `json:"truncated"`
-	// Running means the foreground observation window ended, not that the
-	// command was stopped. ExitCode is -1 until a command exits. The job
-	// directory is inside the worker. Status is written when the process exits;
-	// stdout/stderr are published only for complete, untruncated captures.
-	Running       bool   `json:"running,omitempty"`
-	JobDirectory  string `json:"job_directory,omitempty"`
-	PID           int    `json:"pid,omitempty"`
-	ProcessGroup  bool   `json:"process_group,omitempty"`
-	EvidenceID    string `json:"evidence_id"`
-	EvidenceAlias string `json:"evidence_alias,omitempty"`
-	// CompletedCapture is an internal worker handle, never serialized.
-	// The result already contains the finalized capture; release only after recording it.
-	CompletedCapture string `json:"-"`
+	Stdout           string        `json:"stdout"`
+	Stderr           string        `json:"stderr"`
+	ExitCode         int           `json:"exit_code"`
+	Duration         time.Duration `json:"duration_ns"`
+	Truncated        bool          `json:"truncated"`
+	Running          bool          `json:"running,omitempty"`
+	JobDirectory     string        `json:"job_directory,omitempty"`
+	PID              int           `json:"pid,omitempty"`
+	ProcessGroup     bool          `json:"process_group,omitempty"`
+	EvidenceID       string        `json:"evidence_id"`
+	EvidenceAlias    string        `json:"evidence_alias,omitempty"`
+	CompletedCapture string        `json:"-"` // Release only after recording the result.
 }
 type Worker interface {
 	Inventory(context.Context) (Inventory, error)
@@ -147,11 +108,8 @@ type Worker interface {
 	Close() error
 }
 
-// JobCollector observes issued terminal handles. The caller may reclaim
-// completed captures only after their result has been durably recorded.
-// A ready observation with an error means a definitive terminal capture
-// failure; its exit status can be recorded immediately, but the worker owner
-// cleans up the failed capture with the container. Other errors may be retried.
+// Release only after recording the result. Ready with err marks a failed
+// capture, which must be cleaned up with the worker.
 type JobCollector interface {
 	ObserveJob(context.Context, string) (result Result, ready bool, err error)
 	ReleaseJob(context.Context, string) error
@@ -161,7 +119,6 @@ type Environment interface {
 	Provision(context.Context, WorkerSpec) (Worker, error)
 }
 
-// CommandCall identifies one shell command in a native model tool-call batch.
 type CommandCall struct {
 	ID      string
 	Command Command
@@ -174,17 +131,13 @@ type Decision struct {
 	Diagnostic string        `json:"-"` // rejected visible tool arguments, redacted by the engine
 }
 type Input struct {
-	Instructions string
-	Task         string
-	Inventory    Inventory
-	History      []Exchange
-	JobUpdates   []JobUpdate
-	// Feedback is trusted engine-generated validation guidance, never model or worker output.
-	Feedback string
+	Instructions, Task string
+	Inventory          Inventory
+	History            []Exchange
+	JobUpdates         []JobUpdate
+	Feedback           string
 }
 
-// JobUpdate places a durable job event after the native tool results that
-// preceded it. AfterExchange counts individual tool results, not messages.
 type JobUpdate struct {
 	AfterExchange int
 	Event         Event
@@ -201,7 +154,6 @@ type Model interface {
 	Decide(context.Context, Input) (Decision, error)
 }
 
-// RunMetadata records nonsecret launch settings on the started event.
 type RunMetadata struct {
 	ModelID                    string               `json:"model_id,omitempty"`
 	OperatorInstructionsSHA256 string               `json:"operator_instructions_sha256,omitempty"`
@@ -215,7 +167,6 @@ type RunMetadata struct {
 	Repositories               []ConfiguredRevision `json:"repositories,omitempty"`
 }
 
-// ConfiguredRevision records requested repository names and revisions, not URLs.
 type ConfiguredRevision struct {
 	Name     string `json:"name"`
 	Revision string `json:"revision,omitempty"`
@@ -245,8 +196,7 @@ type RunResult struct {
 	Tokens      int       `json:"tokens"`
 	StartedAt   time.Time `json:"started_at"`
 	FinishedAt  time.Time `json:"finished_at"`
-	// Finalized is true only after successful final persistence in the current run.
-	Finalized bool `json:"-"`
+	Finalized   bool      `json:"-"`
 }
 type Store interface {
 	Append(context.Context, Event) error

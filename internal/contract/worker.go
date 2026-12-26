@@ -1,8 +1,12 @@
 package contract
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
+	"path"
 	"regexp"
 	"strings"
 )
@@ -10,12 +14,12 @@ import (
 const (
 	DefaultWorkspaceScratchMiB int64 = 512
 	DefaultTmpScratchMiB       int64 = 128
-	// MaxScratchMiB is a representation limit, not a resource allocation
-	// policy: converting whole MiB to bytes must fit a signed 64-bit value.
-	MaxScratchMiB int64 = (1<<63 - 1) / (1 << 20)
+	MaxScratchMiB              int64 = (1<<63 - 1) / (1 << 20)
 )
 
 var (
+	escape      = regexp.MustCompile(`%[0-9a-fA-F]{2}`)
+	packageName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9+._-]{0,126}[A-Za-z0-9+._])?$`)
 	workerName  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
 	workerRunID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 	safeEnv     = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
@@ -23,44 +27,28 @@ var (
 	safeTool    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,63}$`)
 )
 
-// ValidateWorkerSpec checks worker settings without infrastructure access.
-// An omitted optional field uses the same defaults at either entry point.
 func ValidateWorkerSpec(s WorkerSpec) error {
 	s = DefaultWorkerSpec(s)
-	if s.User != WorkerUserRoot && s.User != WorkerUserIncident {
+	switch {
+	case s.User != WorkerUserRoot && s.User != WorkerUserIncident:
 		return errors.New("environment.user must be root or incident")
-	}
-	if s.User == WorkerUserRoot {
-		if s.WorkspaceScratchMiB != 0 || s.TmpScratchMiB != 0 {
-			return errors.New("scratch quotas are supported only for environment.user: incident")
-		}
-	} else {
-		if s.WorkspaceScratchMiB <= 0 || s.WorkspaceScratchMiB > MaxScratchMiB {
-			return errors.New("environment.workspace_scratch_mib must be positive and representable in bytes")
-		}
-		if s.TmpScratchMiB <= 0 || s.TmpScratchMiB > MaxScratchMiB {
-			return errors.New("environment.tmp_scratch_mib must be positive and representable in bytes")
-		}
-	}
-	if err := ValidatePackages(s.Packages); err != nil {
-		return err
-	}
-	if !safeImage.MatchString(s.Image) {
+	case s.User == WorkerUserRoot && (s.WorkspaceScratchMiB != 0 || s.TmpScratchMiB != 0):
+		return errors.New("scratch quotas are supported only for environment.user: incident")
+	case s.WorkspaceScratchMiB < 0 || s.WorkspaceScratchMiB > MaxScratchMiB:
+		return errors.New("invalid environment.workspace_scratch_mib")
+	case s.TmpScratchMiB < 0 || s.TmpScratchMiB > MaxScratchMiB:
+		return errors.New("invalid environment.tmp_scratch_mib")
+	case !safeImage.MatchString(s.Image):
 		return errors.New("invalid environment.image")
-	}
-	if s.Workspace != WorkerWorkspace {
+	case s.Workspace != WorkerWorkspace:
 		return errors.New("environment.workspace must be /workspace")
-	}
-	if s.Shell != WorkerShell && s.Shell != "/bin/sh" {
+	case s.Shell != WorkerShell && s.Shell != "/bin/sh":
 		return errors.New("environment.shell must be /bin/bash or /bin/sh")
-	}
-	if s.Network != NetworkNone && (!workerName.MatchString(s.Network) || s.Network == NetworkHost || s.Network == NetworkBridge || s.Network == NetworkDefault) {
+	case !workerName.MatchString(s.Network) || s.Network == NetworkHost || s.Network == NetworkBridge || s.Network == NetworkDefault:
 		return errors.New("environment.network must be none or operator-provisioned diagnostic network")
-	}
-	if s.RunID != "" && !workerRunID.MatchString(s.RunID) {
+	case s.RunID != "" && !workerRunID.MatchString(s.RunID):
 		return errors.New("invalid run ID")
-	}
-	if s.MaxOutputBytes < 1 {
+	case s.MaxOutputBytes < 1:
 		return errors.New("max_output_bytes must be positive")
 	}
 	for key, value := range s.Env {
@@ -82,40 +70,68 @@ func ValidateWorkerSpec(s WorkerSpec) error {
 			return err
 		}
 	}
-	seen = map[string]bool{}
-	for _, t := range s.Tools {
-		if !safeTool.MatchString(t) || seen[t] {
-			return errors.New("invalid or duplicate required tool")
+	return errors.Join(checkNames(s.Tools, safeTool, "required tool"), ValidatePackages(s.Packages))
+}
+
+func DefaultWorkerSpec(s WorkerSpec) WorkerSpec {
+	s.User = cmp.Or(s.User, WorkerUserIncident)
+	s.Workspace = cmp.Or(s.Workspace, WorkerWorkspace)
+	s.Shell = cmp.Or(s.Shell, WorkerShell)
+	s.Network = cmp.Or(s.Network, NetworkNone)
+	s.MaxOutputBytes = cmp.Or(s.MaxOutputBytes, DefaultOutputBytes)
+	if s.User == WorkerUserIncident {
+		s.WorkspaceScratchMiB = cmp.Or(s.WorkspaceScratchMiB, DefaultWorkspaceScratchMiB)
+		s.TmpScratchMiB = cmp.Or(s.TmpScratchMiB, DefaultTmpScratchMiB)
+	}
+	return s
+}
+
+func ValidatePackages(packages []string) error {
+	return checkNames(packages, packageName, "environment.packages package name")
+}
+
+func checkNames(names []string, allowed *regexp.Regexp, label string) error {
+	seen := map[string]bool{}
+	for _, name := range names {
+		if !allowed.MatchString(name) || seen[name] {
+			return fmt.Errorf("invalid or duplicate %s", label)
 		}
-		seen[t] = true
+		seen[name] = true
 	}
 	return nil
 }
 
-// DefaultWorkerSpec fills omitted optional fields without changing explicit values.
-func DefaultWorkerSpec(spec WorkerSpec) WorkerSpec {
-	if spec.User == "" {
-		spec.User = WorkerUserIncident
+func ValidEndpoint(endpoint string, allowLoopback bool) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery || u.Opaque != "" || u.Path == "" {
+		return false
 	}
-	if spec.Workspace == "" {
-		spec.Workspace = WorkerWorkspace
+	return u.Scheme == "https" || (allowLoopback && u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())
+}
+
+func ValidateRepositorySource(r Repository) error {
+	u, err := url.Parse(r.URL)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(r.URL, "\x00\r\n") {
+		return errors.New("invalid repository URL")
 	}
-	if spec.Shell == "" {
-		spec.Shell = WorkerShell
+	local := u.Scheme == "file" && u.Host == "" && path.IsAbs(u.Path) && path.Clean(u.Path) == u.Path && !strings.ContainsAny(u.Path, "\x00\r\n")
+	if !local && !(u.Scheme == "https" && u.Hostname() != "") {
+		return errors.New("repository URL requires credential-free HTTPS or absolute file URL")
 	}
-	if spec.Network == "" {
-		spec.Network = NetworkNone
+	if strings.HasPrefix(r.Revision, "-") || strings.ContainsAny(r.Revision, "\x00 \t\r\n") {
+		return errors.New("invalid repository revision")
 	}
-	if spec.MaxOutputBytes == 0 {
-		spec.MaxOutputBytes = DefaultOutputBytes
+	return nil
+}
+
+// Decode individual escapes so unrelated literal percent signs remain intact.
+func ContainsHostSecret(value, secret string) bool {
+	if strings.Contains(value, secret) {
+		return secret != ""
 	}
-	if spec.User == WorkerUserIncident {
-		if spec.WorkspaceScratchMiB == 0 {
-			spec.WorkspaceScratchMiB = DefaultWorkspaceScratchMiB
-		}
-		if spec.TmpScratchMiB == 0 {
-			spec.TmpScratchMiB = DefaultTmpScratchMiB
-		}
-	}
-	return spec
+	decoded := escape.ReplaceAllStringFunc(value, func(v string) string {
+		b, _ := url.PathUnescape(v)
+		return b
+	})
+	return strings.Contains(decoded, secret)
 }

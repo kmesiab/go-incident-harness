@@ -1,181 +1,370 @@
-// Package engine orchestrates a bounded investigation. It does not implement
-// tool-specific reasoning or authorize production writes.
+// Package engine owns one investigation. The model owns the strategy.
 package engine
 
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
+	"strings"
 	"time"
 
-	"github.com/kmesiab/go-incident-harness/internal/contract"
+	c "github.com/kmesiab/go-incident-harness/internal/contract"
 )
 
+const maxDiagnosticBytes = 64 << 10
+
 type Dependencies struct {
-	Model       contract.Model
-	Environment contract.Environment
-	Store       contract.Store
+	Model       c.Model
+	Environment c.Environment
+	Store       c.Store
 	Sentinel    Sentinel
-	OnStarted   func(runID string) error // after storing the started event, before provisioning
+	OnStarted   func(runID string) error
 }
+
 type Spec struct {
-	Worker        contract.WorkerSpec
-	Instructions  string
-	Task          string
-	Timeout       time.Duration
-	MaxIterations int
-	MaxTokens     int
-	Secrets       []string
-	Metadata      *contract.RunMetadata
+	Worker                   c.WorkerSpec
+	Instructions, Task       string
+	Timeout                  time.Duration
+	MaxIterations, MaxTokens int
+	Secrets                  []string
+	Metadata                 *c.RunMetadata
 }
 
-func runID() (string, error) {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b[:]), nil
+type run struct {
+	Dependencies
+	spec Spec
+	redactor
+	out       c.RunResult
+	input     c.Input
+	worker    c.Worker
+	jobs      []*job
+	sequence  int
+	uncertain bool
 }
 
-// Run provisions exactly one worker and always closes it before finishing the
-// durable record. Provider failures and exhausted budgets remain explicit.
-func Run(parent context.Context, deps Dependencies, spec Spec) (out contract.RunResult, err error) {
-	if err = validate(spec, deps); err != nil {
-		return out, err
+func Run(parent context.Context, deps Dependencies, s Spec) (c.RunResult, error) {
+	if deps.Model == nil || deps.Environment == nil || deps.Store == nil || deps.Sentinel.Mode.Validate() != nil ||
+		strings.TrimSpace(s.Task) == "" || strings.TrimSpace(s.Instructions) == "" || s.Worker.MaxOutputBytes <= 0 {
+		return c.RunResult{}, errors.New("invalid investigation configuration")
 	}
-	id, e := runID()
-	if e != nil {
-		return out, e
+	if s.Worker.Workspace != c.WorkerWorkspace {
+		return c.RunResult{}, errors.New("worker workspace must be /workspace")
 	}
-	spec.Worker.RunID = id
-	out = contract.RunResult{RunID: id, Status: contract.StatusIncomplete, StartedAt: time.Now().UTC()}
-	ctx, cancel := context.WithTimeout(parent, spec.Timeout)
+	if s.Timeout <= 0 || s.MaxIterations <= 0 || s.MaxTokens < 0 {
+		return c.RunResult{}, errors.New("positive time and iteration limits and a nonnegative optional token limit required")
+	}
+	r := run{Dependencies: deps, spec: s, redactor: newRedactor(s.Secrets, s.Worker.Env, s.Worker.PublicEnvKeys)}
+	w := s.Worker
+	fields := []string{w.Image, w.Workspace, w.Shell, w.Network, w.User}
+	for k, v := range w.Env {
+		fields = append(fields, k, v)
+	}
+	for _, repo := range w.Repositories {
+		fields = append(fields, repo.Name, repo.URL, repo.Description, repo.Revision)
+	}
+	if slices.ContainsFunc(slices.Concat(fields, w.Tools, w.Packages), r.hostSecret) {
+		return c.RunResult{}, errors.New("worker configuration contains a host-only secret")
+	}
+	ctx, cancel := context.WithTimeout(parent, s.Timeout)
 	defer cancel()
-	r := newRedactor(spec.Secrets, spec.Worker.Env, spec.Worker.PublicEnvKeys)
-	var w contract.Worker
-	var executor *commandExecutor
-	record := runRecord{store: deps.Store, id: id, redactor: r, outputLimit: spec.Worker.MaxOutputBytes}
-	started, e := record.emit(ctx, contract.Event{Kind: contract.EventStarted, Task: spec.Task, Metadata: spec.Metadata})
-	if e != nil {
-		// Only a confirmed started event publishes a successful run identity.
-		// A commit with uncertain outcome may nevertheless be replayable;
-		// disclose the candidate ID in the error, not the result or callbacks.
-		if record.appendUncertain {
-			return contract.RunResult{}, fmt.Errorf("started event append outcome uncertain (run_id=%s): %s", id, r.text(e.Error()))
+	var id [16]byte
+	rand.Read(id[:])
+	w.RunID = fmt.Sprintf("%x", id)
+	r.out = c.RunResult{RunID: w.RunID, Status: c.StatusIncomplete, StartedAt: time.Now().UTC()}
+	r.input = c.Input{Task: r.text(s.Task), Instructions: r.text(s.Instructions)}
+	if err := r.emit(ctx, &c.Event{Kind: c.EventStarted, Task: r.input.Task, Metadata: r.metadata(s.Metadata)}); err != nil {
+		if r.uncertain {
+			return c.RunResult{}, fmt.Errorf("started event append outcome uncertain (run_id=%s): %s", w.RunID, r.text(err.Error()))
 		}
-		return contract.RunResult{}, errors.New(r.text(e.Error()))
+		return c.RunResult{}, errors.New(r.text(err.Error()))
 	}
-	defer func() {
-		if executor != nil {
-			if e := executor.collectJobs(parent, &out); e != nil {
-				record.addFailure(&out, &err, "job observation audit failed: ", e)
-			}
-		}
-		if w != nil {
-			if e := w.Close(); e != nil {
-				record.addFailure(&out, &err, "worker cleanup failed: ", e)
-			}
-		}
-		record.finish(parent, &out, &err)
-	}()
-	task := started.Task
-	if deps.OnStarted != nil {
-		if e = deps.OnStarted(id); e != nil {
-			return record.fail(out, contract.StatusIncomplete, e)
-		}
+	err := r.investigate(ctx, w)
+	if err != nil {
+		err = errors.New(r.text(err.Error()))
+		r.out.Report = "Investigation incomplete: " + err.Error()
 	}
-	w, e = deps.Environment.Provision(ctx, spec.Worker)
-	if e != nil {
-		return record.fail(out, contract.StatusIncomplete, e)
-	}
-	if w == nil {
-		return record.fail(out, contract.StatusIncomplete, errors.New("worker provisioning returned no worker"))
-	}
-	inv, e := w.Inventory(ctx)
-	if e != nil {
-		return record.fail(out, contract.StatusIncomplete, e)
-	}
-	inventory, e := record.emit(ctx, contract.Event{Kind: contract.EventInventory, Inventory: &inv})
-	if e != nil {
-		return record.fail(out, contract.StatusIncomplete, e)
-	}
-	inv = *inventory.Inventory
-	budget := runBudget{maxTokens: spec.MaxTokens}
-	executor = &commandExecutor{
-		worker: w, sentinel: deps.Sentinel, workspace: spec.Worker.Workspace,
-		hostSecrets: spec.Secrets, record: &record,
-	}
-	history := []contract.Exchange{}
-	feedback := ""
-	for out.Iterations < spec.MaxIterations {
-		if e = ctx.Err(); e != nil {
-			return record.fail(out, contract.StatusIncomplete, e)
-		}
-		remaining, e := budget.remaining(out)
+	fail := func(label string, e error) {
 		if e != nil {
-			return record.fail(out, contract.StatusBudgetExhausted, e)
+			msg := label + ": " + r.text(e.Error())
+			r.out.Status = c.StatusIncomplete
+			r.out.Report += "\n" + msg
+			err = errors.Join(err, errors.New(msg))
 		}
-		if e = executor.collectReadyJobs(ctx, &out, len(history)); e != nil {
-			return record.fail(out, contract.StatusIncomplete, e)
+	}
+	if r.worker != nil {
+		audit, stop := context.WithTimeout(context.WithoutCancel(parent), 30*time.Second)
+		observe, end := context.WithTimeout(audit, 15*time.Second)
+		fail("job observation audit failed", r.collect(observe, audit, true))
+		end()
+		stop()
+		fail("worker cleanup failed", r.worker.Close())
+	}
+	r.out.FinishedAt = time.Now().UTC()
+	finish, done := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
+	defer done()
+	e := deps.Store.Finish(finish, r.out)
+	fail("final record persistence failed", e)
+	r.out.Finalized = e == nil
+	return r.out, err
+}
+
+func (r *run) hostSecret(value string) bool {
+	return slices.ContainsFunc(r.spec.Secrets, func(key string) bool { return c.ContainsHostSecret(value, key) })
+}
+
+// Never retry a write whose commit outcome is unknown.
+func (r *run) emit(ctx context.Context, e *c.Event) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	e.RunID, e.Sequence, e.At = r.out.RunID, r.sequence+1, time.Now().UTC()
+	if e.Result != nil {
+		e.Result.EvidenceID = fmt.Sprintf("%s-%06d", e.RunID, e.Sequence)
+		r.cleanResult(e.Result, r.spec.Worker.MaxOutputBytes)
+	}
+	if err := r.Store.Append(ctx, *e); err != nil {
+		r.uncertain = !errors.Is(err, c.ErrAppendNotStarted)
+		return err
+	}
+	r.sequence++
+	if e.Result != nil {
+		r.out.EvidenceIDs = append(r.out.EvidenceIDs, e.Result.EvidenceID)
+	}
+	return nil
+}
+
+func (r *run) exhausted(reason string) error {
+	r.out.Status = c.StatusBudgetExhausted
+	return errors.New(reason)
+}
+
+func (r *run) investigate(ctx context.Context, w c.WorkerSpec) error {
+	var err error
+	if r.OnStarted != nil {
+		if err = r.OnStarted(w.RunID); err != nil {
+			return err
 		}
-		if e = ctx.Err(); e != nil {
-			return record.fail(out, contract.StatusIncomplete, e)
+	}
+	r.worker, err = r.Environment.Provision(ctx, w)
+	if err != nil {
+		return err
+	}
+	if r.worker == nil {
+		return errors.New("no worker")
+	}
+	inv, err := r.worker.Inventory(ctx)
+	if err != nil {
+		return err
+	}
+	r.input.Inventory = r.inv(inv)
+	if err = r.emit(ctx, &c.Event{Kind: c.EventInventory, Inventory: &r.input.Inventory}); err != nil {
+		return err
+	}
+	for r.out.Iterations < r.spec.MaxIterations {
+		limit := r.spec.MaxTokens
+		if limit > 0 && r.out.Tokens >= limit {
+			return r.exhausted("token limit exhausted")
 		}
-		decision, e := deps.Model.Decide(ctx, contract.Input{
-			Instructions: r.text(spec.Instructions), Task: task, Inventory: inv,
-			History:    append([]contract.Exchange(nil), history...),
-			JobUpdates: append([]contract.JobUpdate(nil), executor.jobUpdates...), Feedback: feedback,
-		})
-		if budgetErr := budget.account(&out, decision.Tokens, remaining); budgetErr != nil {
-			return record.fail(out, contract.StatusBudgetExhausted, budgetErr)
+		if err = r.collect(ctx, ctx, false); err != nil {
+			return err
 		}
-		if e != nil {
-			if errors.Is(e, contract.ErrModelProtocol) && budget.acceptsUsage(decision.Tokens) && ctx.Err() == nil {
-				// Preserve rejected visible tool arguments for diagnosis, never as
-				// trusted feedback. Redact before bounding.
-				message := e.Error()
-				if decision.Diagnostic != "" {
-					message += "\nRejected response detail (redacted): " + decision.Diagnostic
-				}
-				if _, auditErr := record.emit(ctx, contract.Event{Kind: contract.EventProtocolRejected, Message: message, Tokens: decision.Tokens}); auditErr != nil {
-					return record.fail(out, contract.StatusIncomplete, auditErr)
-				}
-				feedback = "Previous model response did not follow the decision protocol. Return a valid decision using the specified format."
-				continue
-			}
-			return record.fail(out, contract.StatusIncomplete, e)
+		d, e := r.Model.Decide(ctx, r.input)
+		r.out.Iterations++
+		remaining := limit - r.out.Tokens
+		r.out.Tokens += min(max(d.Tokens, 0), math.MaxInt-r.out.Tokens)
+		if limit > 0 && d.Tokens > remaining {
+			return r.exhausted("provider exceeded remaining token allowance")
 		}
-		if !budget.acceptsUsage(decision.Tokens) {
-			return record.fail(out, contract.StatusIncomplete, errors.New("provider did not report positive token usage"))
+		if limit > 0 && d.Tokens <= 0 {
+			return errors.Join(e, errors.New("provider did not report positive token usage"))
 		}
-		if e = ctx.Err(); e != nil {
-			return record.fail(out, contract.StatusIncomplete, e)
+		if e != nil && !errors.Is(e, c.ErrModelProtocol) {
+			return e
 		}
-		report := decision.Report
-		calls := decision.Calls
-		if (len(calls) == 0) == (report == "") {
-			feedback = "Previous response must request shell commands or provide the final response."
-			if _, e = record.emit(ctx, contract.Event{Kind: contract.EventProtocolRejected, Message: feedback, Tokens: decision.Tokens}); e != nil {
-				return record.fail(out, contract.StatusIncomplete, e)
-			}
-			continue
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		if len(calls) == 0 {
-			recordedReport, e := record.emit(ctx, contract.Event{Kind: contract.EventReport, Message: report, Tokens: decision.Tokens})
+		r.input.Feedback = ""
+		switch {
+		case e != nil || (len(d.Calls) == 0) == (d.Report == ""):
+			r.input.Feedback = "Previous model response did not follow the decision protocol. Return a valid decision using the specified format."
+			msg := r.input.Feedback
 			if e != nil {
-				return record.fail(out, contract.StatusIncomplete, e)
+				msg = e.Error() + "\nRejected response detail (redacted): " + d.Diagnostic
 			}
-			out.Report = recordedReport.Message
-			out.Status = contract.StatusComplete
-			return out, nil
+			msg, _ = bounded(r.text(msg), maxDiagnosticBytes)
+			err = r.emit(ctx, &c.Event{Kind: c.EventProtocolRejected, Tokens: d.Tokens, Message: msg})
+		case d.Report != "":
+			report := r.text(d.Report)
+			if err = r.emit(ctx, &c.Event{Kind: c.EventReport, Message: report, Tokens: d.Tokens}); err != nil {
+				return err
+			}
+			r.out.Status, r.out.Report = c.StatusComplete, report
+			return nil
+		default:
+			err = r.batch(ctx, d)
 		}
-		feedback = ""
-		history, e = executor.executeBatch(ctx, &out, decision, history)
-		if e != nil {
-			return record.fail(out, contract.StatusIncomplete, e)
+		if err != nil {
+			return err
 		}
 	}
-	return record.fail(out, contract.StatusBudgetExhausted, errors.New("iteration limit exhausted"))
+	return r.exhausted("iteration limit exhausted")
+}
+
+func (r *run) batch(ctx context.Context, d c.Decision) error {
+	// Reserve safe IDs first so generated IDs can't shadow later calls.
+	used := map[string]bool{}
+	for i, call := range d.Calls {
+		if r.text(call.ID) != call.ID {
+			d.Calls[i].ID = ""
+		} else if call.ID != "" {
+			if used[call.ID] {
+				return errors.New("duplicate tool call ID")
+			}
+			used[call.ID] = true
+		}
+	}
+	batch := r.out.Iterations
+	for i, call := range d.Calls {
+		if call.ID == "" {
+			call.ID = fmt.Sprintf("call_%d_%d", batch, i+1)
+			for used[call.ID] {
+				call.ID += "_"
+			}
+			used[call.ID] = true
+		}
+		cmd := call.Command
+		cmd.CWD = r.spec.Worker.Workspace
+		if r.hostSecret(cmd.Shell) {
+			return errors.New("model command contains a host-only secret")
+		}
+		display := c.Command{Shell: r.text(cmd.Shell), CWD: r.text(cmd.CWD)}
+		intent := c.Event{Kind: c.EventCommand, Command: &display, Tokens: d.Tokens, Message: r.text(d.Content), Batch: batch, ToolCallID: call.ID}
+		if err := r.emit(ctx, &intent); err != nil {
+			return err
+		}
+		d.Tokens, d.Content = 0, ""
+		ok := r.Sentinel.Allow(ctx, cmd, display)
+		if r.Sentinel.Mode == c.SentinelPrompt {
+			answer := map[bool]string{true: "allowed", false: "denied"}[ok]
+			if err := r.emit(ctx, &c.Event{Kind: c.EventCommandApproval, Message: answer, Batch: batch, ToolCallID: call.ID}); err != nil {
+				return err
+			}
+		}
+		res := c.Result{ExitCode: 126, Stderr: "Permission denied: command was not executed.\n"}
+		var err error
+		if ok {
+			res, err = r.worker.Exec(ctx, cmd)
+		}
+		// Remember handles before committing so cancellation can still be audited.
+		j := &job{batch: batch, id: call.ID, dir: res.JobDirectory, exit: res.ExitCode, duration: res.Duration}
+		if res.CompletedCapture != "" {
+			j.foreground, j.dir, res.CompletedCapture = true, res.CompletedCapture, ""
+		}
+		if j.dir != "" {
+			r.jobs = append(r.jobs, j)
+		}
+		if err != nil {
+			return err
+		}
+		res.EvidenceAlias = fmt.Sprintf("E%d", len(r.input.History)+1)
+		if err = r.emit(ctx, &c.Event{Kind: c.EventResult, Command: &display, Result: &res, Batch: batch, ToolCallID: call.ID}); err != nil {
+			return err
+		}
+		r.input.History = append(r.input.History, c.Exchange{Command: display, Result: res, Batch: batch, ToolCallID: call.ID, AssistantContent: intent.Message})
+		if j.foreground {
+			j.recorded = true
+			if err = r.observe(ctx, ctx, j, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+type job struct {
+	batch, exit                    int
+	id, dir                        string
+	duration                       time.Duration
+	foreground, recorded, retrying bool
+}
+
+func (r *run) collect(ctx, audit context.Context, final bool) error {
+	if r.uncertain && len(r.jobs) > 0 {
+		return errors.New("previous event append outcome unknown")
+	}
+	for _, j := range r.jobs {
+		if err := r.observe(ctx, audit, j, final); err != nil {
+			return err
+		}
+	}
+	r.jobs = slices.DeleteFunc(r.jobs, func(j *job) bool { return j.dir == "" })
+	return audit.Err()
+}
+
+func (r *run) observe(ctx, audit context.Context, j *job, final bool) error {
+	if j.dir == "" {
+		return nil
+	}
+	collector, _ := r.worker.(c.JobCollector)
+	emit := func(kind c.EventKind, msg string, res *c.Result) error {
+		e := c.Event{Kind: kind, Message: r.text(msg), Result: res, Batch: j.batch, ToolCallID: j.id}
+		err := r.emit(audit, &e)
+		if err == nil && !final && !j.foreground {
+			r.input.JobUpdates = append(r.input.JobUpdates, c.JobUpdate{AfterExchange: len(r.input.History), Event: e})
+		}
+		return err
+	}
+	if !j.recorded {
+		var result c.Result
+		ready, err := false, ctx.Err()
+		if collector != nil && err == nil {
+			result, ready, err = collector.ObserveJob(ctx, j.dir)
+			if result.ExitCode >= 0 {
+				j.exit = result.ExitCode
+			}
+			if result.Duration > 0 {
+				j.duration = result.Duration
+			}
+		}
+		if !ready && !final {
+			return nil
+		}
+		msg := "completed job output collected"
+		if !ready || err != nil {
+			result = c.Result{ExitCode: j.exit}
+			msg = "job output unavailable before worker cleanup"
+			if err != nil {
+				msg += "; observation failed: " + err.Error()
+			}
+			if j.exit < 0 {
+				msg += "; exit status unknown"
+			}
+		}
+		result.Duration, result.JobDirectory = j.duration, j.dir
+		if e := emit(c.EventJobResult, msg, &result); e != nil {
+			return e
+		}
+		if !ready || err != nil {
+			j.dir = ""
+			return nil
+		}
+		j.recorded = true
+	}
+	if collector == nil || ctx.Err() != nil {
+		return nil
+	}
+	if collector.ReleaseJob(ctx, j.dir) != nil {
+		if j.retrying {
+			return nil
+		}
+		j.retrying = true
+		return emit(c.EventJobReleaseFailed, "unable to remove job capture; cleanup will retry", nil)
+	}
+	dir := j.dir
+	j.dir = ""
+	return emit(c.EventJobReleased, "completed job capture directory removed: "+dir, nil)
 }
