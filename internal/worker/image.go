@@ -108,15 +108,9 @@ func needsGit(ctx context.Context, image, uid, runID string) (bool, error) {
 	name := "incident-probe-" + rand.Text()
 	probe := &container{name: name}
 	args := []string{"run", "--rm", "--name", name, "--label", "incident.harness.worker=true", "--no-healthcheck", "--log-driver=none", "--network", "none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pull=never", "--user", uid + ":" + uid, "--workdir=/", "--entrypoint=/bin/sh"}
-	if runID != "" {
-		args = append(args, "--label", "incident.harness.run="+runID)
-	}
-	for _, key := range proxyKeys {
-		args = append(args, "--env", key+"=")
-	}
+	args = workerOptions(args, runID, nil)
 	args = append(args, image, "-c", "if git --version >/dev/null 2>&1; then exit 0; else exit 1; fi")
 	res, err := docker(ctx, nil, contract.DefaultOutputBytes, args...)
-
 	if err != nil || res.ExitCode != 0 && res.ExitCode != 1 {
 		return false, errors.Join(err, errors.New("cannot check mandatory Git baseline"), probe.Close())
 	}

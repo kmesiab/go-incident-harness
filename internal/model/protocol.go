@@ -128,13 +128,11 @@ func decodeResponse(raw []byte) (contract.Decision, error) {
 		return d, protocolError("choice_count")
 	}
 	msg := choices[0].Message
-	if hasPayload(msg.Refusal) {
+	if hasPayload(msg.Refusal) || choices[0].FinishReason == "content_filter" {
 		return d, ErrResponseBlocked
 	}
 
 	switch choices[0].FinishReason {
-	case "content_filter":
-		return d, ErrResponseBlocked
 	case "error":
 		return d, ErrUpstream
 	case "length":

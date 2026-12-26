@@ -60,6 +60,18 @@ func (*Docker) Provision(ctx context.Context, s contract.WorkerSpec) (contract.W
 
 var proxyKeys = []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"}
 
+func workerOptions(args []string, id string, env map[string]string) []string {
+	if id != "" {
+		args = append(args, "--label", "incident.harness.run="+id)
+	}
+	for _, key := range proxyKeys {
+		if _, ok := env[key]; !ok {
+			args = append(args, "--env", key+"=")
+		}
+	}
+	return args
+}
+
 func (c *container) github() bool {
 	return c.spec.Env["GH_TOKEN"] != "" || c.spec.Env["GITHUB_TOKEN"] != ""
 }
@@ -75,14 +87,7 @@ func (c *container) start(ctx context.Context, uid string) (err error) {
 			"--tmpfs", fmt.Sprintf("/workspace:rw,nosuid,nodev,exec,size=%dm,uid=10001,gid=10001,mode=0700", s.WorkspaceScratchMiB),
 			"--tmpfs", fmt.Sprintf("/tmp:rw,nosuid,nodev,exec,size=%dm,mode=1777", s.TmpScratchMiB))
 	}
-	if s.RunID != "" {
-		args = append(args, "--label", "incident.harness.run="+s.RunID)
-	}
-	for _, key := range proxyKeys {
-		if _, ok := s.Env[key]; !ok {
-			args = append(args, "--env", key+"=")
-		}
-	}
+	args = workerOptions(args, s.RunID, s.Env)
 	check := "git --version"
 	if c.github() {
 		check += " && command -v gh >/dev/null 2>&1"

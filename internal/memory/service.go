@@ -14,19 +14,18 @@ type Reader interface {
 	Events(context.Context, string) ([]contract.Event, error)
 	Close() error
 }
-type Service interface {
-	Reader
-	contract.Store
-}
 
-func Open(cfg config.Memory) (Service, error)        { return open(cfg, store.New) }
-func OpenReadOnly(cfg config.Memory) (Reader, error) { return open(cfg, store.OpenReadOnly) }
-
-func open(cfg config.Memory, connect func(string) (*store.Store, error)) (Service, error) {
+func Open(cfg config.Memory) (*store.Store, error) {
 	if cfg.Driver != contract.StorageDriverSQLite {
 		return nil, errors.New("unsupported memory driver")
 	}
-	db, err := connect(cfg.Path)
+	return store.New(cfg.Path)
+}
+func OpenReadOnly(cfg config.Memory) (Reader, error) {
+	if cfg.Driver != contract.StorageDriverSQLite {
+		return nil, errors.New("unsupported memory driver")
+	}
+	db, err := store.OpenReadOnly(cfg.Path)
 	if err != nil {
 		return nil, err
 	}

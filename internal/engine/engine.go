@@ -45,7 +45,7 @@ type run struct {
 	uncertain bool
 }
 
-func Run(parent context.Context, deps Dependencies, s Spec) (c.RunResult, error) {
+func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, err error) {
 	if deps.Model == nil || deps.Environment == nil || deps.Store == nil || deps.Sentinel.Mode.Validate() != nil ||
 		strings.TrimSpace(s.Task) == "" || strings.TrimSpace(s.Instructions) == "" || s.Worker.MaxOutputBytes <= 0 {
 		return c.RunResult{}, errors.New("invalid investigation configuration")
@@ -81,33 +81,36 @@ func Run(parent context.Context, deps Dependencies, s Spec) (c.RunResult, error)
 		}
 		return c.RunResult{}, errors.New(r.text(err.Error()))
 	}
-	err := r.investigate(ctx, w)
+	defer func() {
+		fail := func(label string, e error) {
+			if e != nil {
+				msg := label + ": " + r.text(e.Error())
+				r.out.Status = c.StatusIncomplete
+				r.out.Report += "\n" + msg
+				err = errors.Join(err, errors.New(msg))
+			}
+		}
+		if r.worker != nil {
+			audit, stop := context.WithTimeout(context.WithoutCancel(parent), 30*time.Second)
+			observe, end := context.WithTimeout(audit, 15*time.Second)
+			fail("job observation audit failed", r.collect(observe, audit, true))
+			end()
+			stop()
+			fail("worker cleanup failed", r.worker.Close())
+		}
+		r.out.FinishedAt = time.Now().UTC()
+		finish, done := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
+		defer done()
+		e := deps.Store.Finish(finish, r.out)
+		fail("final record persistence failed", e)
+		r.out.Finalized = e == nil
+		out = r.out
+	}()
+	err = r.investigate(ctx, w)
 	if err != nil {
 		err = errors.New(r.text(err.Error()))
 		r.out.Report = "Investigation incomplete: " + err.Error()
 	}
-	fail := func(label string, e error) {
-		if e != nil {
-			msg := label + ": " + r.text(e.Error())
-			r.out.Status = c.StatusIncomplete
-			r.out.Report += "\n" + msg
-			err = errors.Join(err, errors.New(msg))
-		}
-	}
-	if r.worker != nil {
-		audit, stop := context.WithTimeout(context.WithoutCancel(parent), 30*time.Second)
-		observe, end := context.WithTimeout(audit, 15*time.Second)
-		fail("job observation audit failed", r.collect(observe, audit, true))
-		end()
-		stop()
-		fail("worker cleanup failed", r.worker.Close())
-	}
-	r.out.FinishedAt = time.Now().UTC()
-	finish, done := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
-	defer done()
-	e := deps.Store.Finish(finish, r.out)
-	fail("final record persistence failed", e)
-	r.out.Finalized = e == nil
 	return r.out, err
 }
 
@@ -361,10 +364,13 @@ func (r *run) observe(ctx, audit context.Context, j *job, final bool) error {
 		if j.retrying {
 			return nil
 		}
-		j.retrying = true
-		return emit(c.EventJobReleaseFailed, "unable to remove job capture; cleanup will retry", nil)
+		err := emit(c.EventJobReleaseFailed, "unable to remove job capture; cleanup will retry", nil)
+		j.retrying = err == nil
+		return err
 	}
-	dir := j.dir
+	if err := emit(c.EventJobReleased, "completed job capture directory removed: "+j.dir, nil); err != nil {
+		return err
+	}
 	j.dir = ""
-	return emit(c.EventJobReleased, "completed job capture directory removed: "+dir, nil)
+	return nil
 }

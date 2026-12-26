@@ -106,7 +106,7 @@ if [ -f "$dir/launch.failed" ]; then
     cat "$dir/launch.failed" >&2
     exit 125
 elif [ ! -d "$dir" ]; then echo missing
-elif [ -f "$dir/status.failed" ]; then exit 125
+elif [ -f "$dir/status.failed" ]; then cat "$dir/status.failed" >&2; exit 125
 elif [ -f "$dir/status" ]; then
     read -r code < "$dir/status" || exit 125
     read -r duration < "$dir/duration" || duration=-1
@@ -199,8 +199,11 @@ func (c *container) observe(ctx context.Context, dir, action, polls string) (con
 		r.ExitCode = launcherExit
 		return r, true, errors.New(m.Stderr)
 	}
-	if m.ExitCode != 0 || m.Truncated {
-		return r, false, fmt.Errorf("unable to observe worker job (exit %d)", m.ExitCode)
+	if m.Truncated {
+		return r, false, errors.New("worker diagnostic output truncated")
+	}
+	if m.ExitCode != 0 {
+		return r, false, fmt.Errorf("unable to observe worker job (exit %d): %s", m.ExitCode, strings.TrimSpace(m.Stderr))
 	}
 	f := strings.Fields(m.Stdout)
 	if len(f) == 1 && f[0] == "missing" {
@@ -214,20 +217,20 @@ func (c *container) observe(ctx context.Context, dir, action, polls string) (con
 		r.PID, r.ProcessGroup, r.Running = n, f[2] == "1", true
 		return r, false, nil
 	}
-	if err != nil || n < 0 || n > 255 {
+	if err != nil || n < 0 || n > 255 || (f[0] != jobDone && f[0] != "pending" && f[0] != "capture-failed") {
 		return r, false, errors.New("invalid worker exit code")
 	}
-	duration, err := captureDuration(f[2])
+	r.ExitCode = n
+	r.Duration, err = captureDuration(f[2])
 	if err != nil {
 		return r, false, err
 	}
 	switch f[0] {
 	case "pending":
-		return contract.Result{ExitCode: n, Duration: duration}, false, nil
+		return r, false, nil
 	case "capture-failed":
-		return contract.Result{ExitCode: n, Duration: duration}, true, errors.New(captureFailedMessage)
-	case jobDone:
-		r.ExitCode, r.Duration = n, duration
+		return r, true, errors.New(captureFailedMessage)
+	default:
 		out, err := docker(ctx, nil, s.MaxOutputBytes, append(prefix, readCommandOutput, "incident-output", dir)...)
 		if err != nil {
 			return r, false, err
@@ -242,7 +245,6 @@ func (c *container) observe(ctx context.Context, dir, action, polls string) (con
 		}
 		return r, true, nil
 	}
-	return r, false, errors.New("invalid worker job observation")
 }
 
 func (c *container) ReleaseJob(ctx context.Context, dir string) error {
