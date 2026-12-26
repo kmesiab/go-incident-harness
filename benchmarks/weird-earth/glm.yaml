@@ -1,0 +1,30 @@
+version: 1
+sentinel: auto
+agent:
+  role: Senior DevOps Engineer
+  model: z-ai/glm-5.4
+  instructions: ../../prompts/incident.md
+  endpoint: https://openrouter.ai/api/v1/chat/completions
+  api_key_env: OPENROUTER_API_KEY
+environment:
+  image: incident-worker:browser
+  user: root
+  workspace: /workspace
+  shell: /bin/bash
+  network: incident-diagnostics
+  packages: []
+  tools: [playwright, playwright-mcp]
+repositories: []
+credentials: {}
+permissions: {mode: read-only}
+limits:
+  timeout: 1h
+  max_iterations: 1000
+  max_tokens: 0
+  max_output_bytes: 1048576
+memory:
+  driver: sqlite
+  path: ./glm/memory.db
+output:
+  format: markdown
+  directory: ./glm/reports
