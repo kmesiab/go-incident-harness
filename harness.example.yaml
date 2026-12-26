@@ -1,0 +1,34 @@
+version: 1
+sentinel: auto # auto executes commands; prompt asks the operator before each command
+agent:
+  role: Senior DevOps Engineer
+  model: openai/gpt-4.1-mini
+  instructions: ./prompts/incident.md
+  endpoint: https://openrouter.ai/api/v1/chat/completions
+  api_key_env: OPENROUTER_API_KEY
+environment:
+  image: incident-worker:local
+  user: root # inside this disposable container; use incident for a nonroot read-only workstation
+  # For user: incident only (positive whole MiB; omitted fields retain safe defaults):
+  # workspace_scratch_mib: 512
+  # tmp_scratch_mib: 128
+  workspace: /workspace
+  shell: /bin/bash
+  network: none
+  packages: [] # approved extra native packages to install at image-build time
+  tools: [] # optional extra inventory probes; ordinary Linux tools are implicit
+repositories: [] # only explicit entries are checked out; task URLs are left to the investigator
+credentials: {}
+permissions:
+  mode: read-only
+limits:
+  timeout: 10m
+  max_iterations: 30
+  # max_tokens: 30000  # Optional cumulative token cutoff; omitted/0 disables it.
+  max_output_bytes: 262144
+memory:
+  driver: sqlite
+  path: ./data/memory.db
+output:
+  format: markdown
+  directory: ./reports

@@ -1,0 +1,10 @@
+# The worker images only need the Dockerfile and optional locked browser package files.
+# Do not send local YAML, evidence, credentials, or repository history to Docker.
+**
+!Dockerfile
+!worker/
+worker/**
+!worker/playwright/
+worker/playwright/**
+!worker/playwright/package.json
+!worker/playwright/package-lock.json
