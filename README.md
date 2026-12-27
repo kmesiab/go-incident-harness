@@ -54,7 +54,6 @@ The model has no tool for querying the host's run database.
 | Set the model, limits, worker image, repositories and credentials | [Configuration reference](docs/configuration.md) |
 | Supply an event, inspect a job or recover a report | [Operations](docs/operations.md) |
 | Review what the host, worker and provider can see | [Security](docs/security.md) |
-| Update an older prompt, provider or database setting | [Migration notes](docs/configuration.md#upgrading-a-v1-configuration) |
 
 ## Verification
 

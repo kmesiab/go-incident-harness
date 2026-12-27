@@ -75,7 +75,7 @@ in the diff as well. Use concrete types except at dependency boundaries.
 ## 4. Change review and acceptance
 
 1. Identify the changed CLI, [YAML](configuration.md), tool schema, prompt or
-   storage behavior. Specify how existing configurations and records behave.
+   storage behavior. Specify the expected behavior and how to verify it.
 2. Trace the assignment through the model request, approval, command, result,
    SQLite write and cleanup. Keep one owner for each decision. A run ID is
    printed after the first event commits. Only a finalized result can be
@@ -84,10 +84,9 @@ in the diff as well. Use concrete types except at dependency boundaries.
    and verify [Docker integration](../tests/integration/cli_test.go) on the
    published tree. The integration provider is scripted. Use the official
    grader to assess model performance.
-4. Have a dedicated reviewer inspect the diff and contract. Resolve verified
-   findings, repeat the checks after changes and record the exact revision,
-   remaining limits and any cost. Distinguish implemented behavior from open
-   acceptance criteria.
+4. Have a reviewer check the diff against this contract. Fix confirmed bugs
+   and run the tests again. Record the commit, test results, cost and what
+   remains untested.
 
 ## 5. Benchmark integrity
 
@@ -105,21 +104,20 @@ or validate a later revision from earlier selected tasks.
 
 ## 6. RFC requirements
 
-The [original RFC](https://github.com/kmesiab/go-incident-harness/issues/1)
-describes the proposal. The shipped CLI uses a separate runtime prompt,
-a fixed workspace, selectable worker users and a SQLite run log. The
-[configuration reference](configuration.md) describes the current interface.
+The table compares [RFC #1](https://github.com/kmesiab/go-incident-harness/issues/1)
+with the current implementation. See the [configuration reference](configuration.md)
+for the supported settings.
 
-| Requirement | Implemented behavior and evidence | Remaining acceptance |
+| Requirement | What works today | What still needs testing |
 | --- | --- | --- |
 | YAML and Linux terminal | [Docker integration](../tests/integration/cli_test.go) runs the CLI with a Linux shell, package installation, Playwright and background jobs. | Verify each deployment's actual image and tools. |
 | Repositories | Only listed repositories are preloaded. Integration checks a pinned commit. Inventory records resolved commits and access gaps. | Match sources to deployed revisions during a live investigation. |
-| Credentials and read-only access | Six [profiles](configuration.md#credentials) map pre-issued values into the worker. Root and nonroot modes are supported. | Validate provider permissions and egress in staging. Credential discovery, minting, renewal and revocation are unimplemented. |
-| Run lifecycle and storage | SQLite stores ordered events and final results. The [CLI recovery test](../cmd/incident/main_test.go) checks provisioning failure, report export, replay and legacy storage settings. | Test backups and restoration with deployment storage. |
-| Source and launch records | Start metadata includes the model, instruction hash, limits, configured image and repository requests. Inventory adds image and checkout IDs. The store hashes serialized events and results. | Preserve external configuration and artifact provenance separately. |
-| Known incident across two repositories and a database | The earlier synthetic pilot failed. No successful equivalent live investigation is recorded. | Verify deployed revision, schema, logs and diagnosis against ground truth. Include healthy and unavailable-source controls. |
+| Credentials and read-only access | Six [profiles](configuration.md#credentials) pass credentials from the host to the worker. The harness does not issue, renew or revoke them. | Check provider permissions and outbound network access in staging. |
+| Run lifecycle and storage | SQLite stores ordered events and final results. The [CLI recovery test](../cmd/incident/main_test.go) checks that a failed launch leaves a readable report and event log. | Restore a backup and verify the saved runs. |
+| Source and launch records | Start metadata includes the model, instruction hash, limits, configured image and repository requests. Inventory adds image and checkout IDs. The store hashes serialized events and results. | Check the recorded IDs against the deployed image and source revisions. |
+| Known incident across two repositories and a database | The first test used a simulated incident and failed. A live investigation remains unverified. | Verify deployed revision, schema, logs and diagnosis against ground truth. Include healthy and unavailable-source controls. |
 | Diagnosis metrics | [Two selected tasks](../benchmarks/README.md) passed on `865c816`. | Grade the merged revision separately. No full-suite score is established. |
 | Dynamic skill retrieval | Outside v1. | Establish the baseline before comparing retrieval strategies. |
 
-Keep the RFC open while required acceptance evidence is missing. Provider
-staging checks and live inference require authorized access and a budget.
+Keep the RFC open until the required tests pass. Get approval before using
+paid models or accessing staging systems.

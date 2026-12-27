@@ -154,7 +154,7 @@ type JobUpdate struct {
 type Exchange struct {
 	Command          Command `json:"command"`
 	Result           Result  `json:"result"`
-	Batch            int     `json:"batch,omitempty"` // zero denotes a legacy, individual exchange
+	Batch            int     `json:"batch"`
 	ToolCallID       string  `json:"tool_call_id,omitempty"`
 	AssistantContent string  `json:"assistant_content,omitempty"`
 }

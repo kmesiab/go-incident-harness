@@ -120,13 +120,3 @@ Use `storage.driver: sqlite` and set `storage.path` to a database filename.
 Set `output.format` to `markdown` and `output.directory` to a private directory.
 The [recovery guide](operations.md#run-and-recovery) explains how to read an
 existing database without the original launch settings.
-
-## Upgrading a v1 configuration
-
-- Change `agent.instructions: ./AGENTS.md` to `./prompts/incident.md` if the
-  YAML file is at the repository root. The loader rejects contributor instructions.
-- To keep using a previous provider, set both `agent.endpoint` and
-  `agent.api_key_env`. Omitting both selects OpenRouter.
-- Rename `memory` to `storage` and **keep the original database path**.
-  Version 1 accepts either key and rejects both together. No database migration
-  or file rename is necessary.

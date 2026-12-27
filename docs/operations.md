@@ -99,10 +99,9 @@ the committed result, including an incomplete or budget-exhausted report.
 `replay` verifies and prints the stored events in sequence as JSON Lines.
 It can read a run before finalization and never re-executes a command.
 
-The following is a complete **recovery-only** file for the example database.
-Save it beside the launch YAML as `recovery.yaml` and pass
-`--config recovery.yaml` to either read command. For a legacy database,
-substitute its actual path, such as `./data/memory.db`.
+To read a run, `report` and `replay` require only the version and database
+settings. Save this example as `recovery.yaml` beside `harness.yaml` and use
+`--config recovery.yaml`.
 
 ```yaml
 version: 1
