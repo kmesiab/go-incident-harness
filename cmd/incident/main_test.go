@@ -25,7 +25,9 @@ func TestRecoverAfterProvisionFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(path, bytes.ReplaceAll(cfg, []byte("./prompts/incident.md"), []byte(prompt)), 0600); err != nil {
+	cfg = bytes.ReplaceAll(cfg, []byte("./prompts/incident.md"), []byte(prompt))
+	cfg = bytes.ReplaceAll(cfg, []byte("./data/runs.db"), []byte("./data/test.db"))
+	if err = os.WriteFile(path, cfg, 0600); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
@@ -35,12 +37,19 @@ func TestRecoverAfterProvisionFailure(t *testing.T) {
 	if err == nil || !ok || id == "" || out.String() != start+"\n"+start+" status=incomplete\n" {
 		t.Fatalf("%q %v", out.String(), err)
 	}
-	report, err := os.ReadFile(filepath.Join(dir, "reports", id+".md"))
+	export := filepath.Join(dir, "reports", id+".md")
+	report, err := os.ReadFile(export)
 	if err != nil || !bytes.Contains(report, []byte("Investigation incomplete: cannot resolve approved worker image ID")) {
 		t.Fatalf("%s %v", report, err)
 	}
+	if err = os.Remove(export); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(filepath.Join(dir, "data", "test.db"), filepath.Join(dir, "saved.db")); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("OPENROUTER_API_KEY", "")
-	const recovery = "version: 1\nstorage: {driver: sqlite, path: ./data/runs.db}\n"
+	const recovery = "version: 1\nstorage: {driver: sqlite, path: ./saved.db}\n"
 	if err = os.WriteFile(path, []byte(recovery), 0600); err != nil {
 		t.Fatal(err)
 	}
