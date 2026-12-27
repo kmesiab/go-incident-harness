@@ -1,0 +1,52 @@
+name: Terminal-Bench fix-git baseline
+on:
+  push:
+    branches: [benchmark/fix-git-643cc6b]
+permissions: {}
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Grade the published image before model use
+        run: |
+          set -eo pipefail
+          src=12b7565679ce5006230b820666353673a133db93
+          git init -q
+          git fetch --depth=1 https://github.com/harbor-framework/terminal-bench-2-1.git "$src"
+          git checkout "$src" -- tasks/fix-git/task.toml tasks/fix-git/instruction.md tasks/fix-git/tests
+          sha256sum tasks/fix-git/instruction.md
+          tag=$(python3 -c 'import tomllib;print(tomllib.load(open("tasks/fix-git/task.toml","rb"))["environment"]["docker_image"])')
+          test "$tag" = alexgshaw/fix-git:20260403
+          docker pull "$tag"
+          docker image inspect "$tag" --format 'Image {{index .RepoDigests 0}} {{.Config.WorkingDir}}'
+          test "$(docker image inspect "$tag" --format '{{.Config.WorkingDir}}')" = /app/personal-site
+          docker run --network none --rm --entrypoint /bin/bash "$tag" -ec 'command -v git && git rev-parse --is-inside-work-tree'
+          mkdir -p logs/verifier
+          docker create --name baseline --cpus 1 --memory 2048m --entrypoint /bin/bash "$tag" /tests/test.sh
+          docker cp tasks/fix-git/tests baseline:/tests
+          docker cp logs baseline:/logs
+          timeout 900 docker start -a baseline > grader.log 2>&1 || echo 'Inspect baseline'
+          docker cp baseline:/logs/verifier/. .
+          python3 - <<'PY'
+          import json,pathlib
+          r=pathlib.Path('reward.txt').read_text().strip()
+          d=json.load(open('ctrf.json'))['results']['summary']
+          print('Baseline',d,'reward',r)
+          assert d['failed']>0 and d['passed']+d['failed']==d['tests'] and r=='0'
+          PY
+      - name: Check public model availability and pricing without inference
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import urllib.request,json
+          api="https://openrouter.ai/api/v1/models"
+          models=json.load(urllib.request.urlopen(api))['data']
+          for m in models:
+              mid=m['id']
+              if 'tools' not in m.get('supported_parameters',[]) or m['context_length']<65536 or ':' in mid: continue
+              p=m['pricing']
+              if float(p['prompt'])>0.0000014 or float(p['completion'])>0.0000045: continue
+              if mid.startswith(('minimax/','inclusionai/','stepfun/','xiaomi/','z-ai/glm-5.4','arcee-ai/','mistralai/devstral','qwen/qwen3-coder','nvidia/nemotron','moonshotai/','allenai/','openai/gpt-oss-','kwaipilot/','meituan/','tencent/','baidu/')):
+                  print('Model',mid,m['context_length'],p['prompt'],p['completion'])
+          PY
