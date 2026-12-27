@@ -11,10 +11,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - model: z-ai/glm-5.4
-            budget: "1.16"
-            order: revised
-            slug: glm
+          - model: inclusionai/ling-3.2-flash
+            budget: "0.77"
+            order: original
+            slug: ling
     env:
       TASK: fix-git
       DIGEST: 389b9c8247610c2c5be080b1ac00429007c2c69bf57f7f26c79f0f75ba2d5c74
