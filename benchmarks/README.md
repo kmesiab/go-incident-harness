@@ -2,14 +2,69 @@
 
 ## Terminal-Bench 2.1
 
+### Incident prompt comparison on 643cc6b
+
+The runner built the CLI once per job from [643cc6b](https://github.com/kmesiab/go-incident-harness/commit/643cc6b47fccf4efd763c4abe3c09fd7cda902392dea3d3e5e5e5bab83df4a9b).
+It tested the [original prompt](https://github.com/kmesiab/go-incident-harness/blob/8d1bcd0474024c9937ee71aef4b3740d6ceb7b9b7469d33c38e20f1274a3dbd0/prompts/incident.md)
+and the [revised prompt](https://github.com/kmesiab/go-incident-harness/blob/643cc6b47fccf4efd763c4abe3c09fd7cda902392dea3d3e5e5e5bab83df4a9b/prompts/incident.md)
+with that binary. Before forwarding each request to OpenRouter, the
+runner checked that the system message began with the configured role
+and the selected prompt. The verifier graded the worker filesystem after
+the CLI exited. It did not assess the accuracy of the incident report.
+
+| Task and log | Model | Prompt | Run | Checks | Reward | Seconds | Commands | Tokens | USD |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [custom-memory-heap-crash](https://github.com/kmesiab/go-incident-harness/actions/runs/52132109037/job/161201165802) | GLM 5.4 | revised | complete | 6/6 | 1 | 611.61 | 48 | 942,802 | 0.77584912 |
+| [custom-memory-heap-crash](https://github.com/kmesiab/go-incident-harness/actions/runs/52132109037/job/161201165802) | GLM 5.4 | original | stopped | 5/6 | 0 | 417.69 | 33 | 420,769 | 0.43680164 |
+| [build-pmars](https://github.com/kmesiab/go-incident-harness/actions/runs/52132109037/job/161201166156) | GLM 5.4 | original | complete | 4/4 | 1 | 138.43 | 54 | 573,332 | 0.19471816 |
+| [build-pmars](https://github.com/kmesiab/go-incident-harness/actions/runs/52132109037/job/161201166156) | GLM 5.4 | revised | complete | 4/4 | 1 | 87.09 | 15 | 349,267 | 0.16826504 |
+| [fix-git](https://github.com/kmesiab/go-incident-harness/actions/runs/52134487039/job/161208757252) | GLM 5.4 | original | complete | 1/2 | 0 | 184.45 | 37 | 342,521 | 0.19031520 |
+| [fix-git](https://github.com/kmesiab/go-incident-harness/actions/runs/52134487039/job/161208757252) | GLM 5.4 | revised | stopped | 1/2 | 0 | 214.44 | 34 | 258,462 | 0.24454704 |
+| [fix-git](https://github.com/kmesiab/go-incident-harness/actions/runs/52134487039/job/161208757435) | Ling 3.2 Flash | revised | complete | 2/2 | 1 | 394.26 | 63 | 1,130,227 | 0.12893490 |
+| [fix-git](https://github.com/kmesiab/go-incident-harness/actions/runs/52134487039/job/161208757435) | Ling 3.2 Flash | original | stopped | 0/2 | 0 | 569.55 | 49 | 929,789 | 0.13329210 |
+| [fix-git](https://github.com/kmesiab/go-incident-harness/actions/runs/52136724659/job/161215946134) | GLM 5.4 | revised | retry, stopped | 0/2 | 0 | 327.55 | 28 | 247,345 | 0.38797724 |
+| [fix-git](https://github.com/kmesiab/go-incident-harness/actions/runs/52137530557/job/161218543732) | Ling 3.2 Flash | original | retry, complete | 2/2 | 1 | 245.89 | 63 | 807,239 | 0.08885166 |
+
+Each pair of runs shared a spending limit. In three pairs, the
+runner stopped the second run when it could no longer reserve the maximum
+cost of another response. Those rows show the grader's score on unfinished
+work. Each retry started from the untouched image.
+
+The GLM retry also stopped at its spending limit. Ling passed both checks
+with each prompt in its completed attempts. It ran 63 commands each time.
+The revised prompt took 148.37 seconds longer and cost $0.04008324 more.
+The completed comparisons showed no increase in reward. The sample is too
+small to establish whether the prompt helps or hurts performance.
+
+GLM 5.4 used multiple providers for pMARS. The revised run used 15 commands
+instead of 54, but a single attempt per prompt with different providers
+cannot establish a speedup. For `fix-git`, GLM used Inworld and Ling used
+DeepInfra throughout.
+
+The [task revision](https://github.com/harbor-framework/terminal-bench-2-1/tree/12b7565679ce5006230b820666353673a133db93)
+and the [heap and pMARS images](https://github.com/kmesiab/go-incident-harness/actions/runs/52041810388)
+match the earlier evaluation below. The [untouched fix-git image](https://github.com/kmesiab/go-incident-harness/actions/runs/52132326054)
+failed both checks. Its digest was
+`alexgshaw/fix-git@sha256:389b9c8247610c2c5be080b1ac00429007c2c69bf57f7f26c79f0f75ba2d5c74`.
+The CLI had 30 minutes for the heap task and 15 minutes for each other task.
+
+OpenRouter reported **$2.74955210** for 253 responses and
+6,001,753 tokens across these attempts. Elapsed time excludes grading.
+
+The archived workflows record the exact configuration, limits and commands for
+[heap and pMARS](https://github.com/kmesiab/go-incident-harness/blob/e06e7262bded1775bc3cac76fb1c8e8a9506bbce99cd51a1efbaaf7eec7d67e1/.github/workflows/terminal-bench.yml),
+[fix-git](https://github.com/kmesiab/go-incident-harness/blob/654cd4c7aea7a6f9e814c51a5db8639e85f6b12cb563b5dbe0c3fe725f374ee8/.github/workflows/terminal-bench.yml),
+[GLM retry](https://github.com/kmesiab/go-incident-harness/blob/c799b5de202fcfd4b909bcafb3a440c497372a93750d4bb5c943fc4f0bab0e1b/.github/workflows/terminal-bench.yml), and
+[Ling retry](https://github.com/kmesiab/go-incident-harness/blob/99167f381da5f5b0008a6f35c2e5e2824a5691b389ff0a84b04e1d2b43f8dff2/.github/workflows/terminal-bench.yml).
+
+### Results on 865c816
+
 GLM 5.4 (`z-ai/glm-5.4`) through OpenRouter passed **both selected tasks** on
 [`865c816`](https://github.com/kmesiab/go-incident-harness/commit/865c816db734be410899776a7847d4142e13870fd0296f27d1ff93e78f907228).
-This is the latest recorded live evaluation for [PR #2](https://github.com/kmesiab/go-incident-harness/pull/2).
+This run tested [PR #2](https://github.com/kmesiab/go-incident-harness/pull/2).
 The merged revision [`7fb9609`](https://github.com/kmesiab/go-incident-harness/commit/7fb9609dbfd0da373891fd1cdd16dfd99b33a4cee53a464a596dca02ff257132)
 includes subsequent changes to configuration, storage and job observation.
 It has no recorded Terminal-Bench score.
-
-### Results on 865c816
 
 | Task and job log | Baseline tests | Final tests | Reward | CLI time | Commands | Tokens | Reported USD |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -22,7 +77,7 @@ The pMARS build finished successfully. A separate polling command was still
 running during cleanup, so its exit status remained unknown in event 52.
 The grader verified all four pMARS requirements independently.
 
-### Reproduction record
+#### Reproduction record
 
 - [Task source at 12b7565](https://github.com/harbor-framework/terminal-bench-2-1/tree/12b7565679ce5006230b820666353673a133db93)
   supplied the official instructions, published images and verifiers.

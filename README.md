@@ -57,10 +57,11 @@ The model has no tool for querying the host's run database.
 
 ## Verification
 
-The latest recorded [Terminal-Bench 2.1 evaluation](benchmarks/README.md)
-passed **2 of 2 selected tasks** with GLM 5.4 through OpenRouter on
-[`865c816`](https://github.com/kmesiab/go-incident-harness/commit/865c816db734be410899776a7847d4142e13870fd0296f27d1ff93e78f907228).
-The merged implementation includes later changes. Its [Docker integration
+With the revised [incident prompt](prompts/incident.md), GLM 5.4 passed
+the heap and pMARS tasks. Its `fix-git` runs stopped before completion.
+Ling 3.2 Flash passed `fix-git` with both prompts. The
+[Terminal-Bench 2.1 results](benchmarks/README.md) include failures and
+interrupted attempts. These tasks grade changes to files. The [Docker integration
 test](tests/integration/cli_test.go) uses a scripted model endpoint. A live
 multi-source incident investigation remains an [open requirement](docs/design-contract.md#6-rfc-requirements).
 
