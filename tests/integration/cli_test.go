@@ -68,7 +68,7 @@ repositories: [{name: app, url: https://github.com/kmesiab/weird-earth, revision
 credentials: {postgres: {env: {PGPASSWORD: TEST_PW}}}
 permissions: {mode: read-only}
 limits: {timeout: 10m, max_iterations: 30, max_tokens: 50}
-memory: {driver: sqlite, path: db}
+storage: {driver: sqlite, path: db}
 output: {format: markdown, directory: reports}
 `, server.URL, os.Getenv("BROWSER_IMAGE"), network)
 	if err := os.WriteFile(cfg, []byte(data), 0600); err != nil {

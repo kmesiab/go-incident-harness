@@ -46,10 +46,7 @@ func Run(ctx context.Context, c config.Config, req RunRequest) (contract.RunResu
 	if err != nil {
 		return empty, err
 	}
-	if !c.Memory.Valid() {
-		return empty, errors.New("invalid memory configuration")
-	}
-	db, err := store.New(c.Memory.Path)
+	db, err := store.New(c.StoragePath)
 	if err != nil {
 		return empty, err
 	}
@@ -88,17 +85,14 @@ func Run(ctx context.Context, c config.Config, req RunRequest) (contract.RunResu
 	return result, err
 }
 
-func reader(cfg config.Memory, id string) (*store.Store, error) {
+func reader(path, id string) (*store.Store, error) {
 	if !ValidRunID(id) {
 		return nil, errors.New("valid --run-id required")
 	}
-	if !cfg.Valid() {
-		return nil, errors.New("invalid memory configuration")
-	}
-	return store.OpenReadOnly(cfg.Path)
+	return store.OpenReadOnly(path)
 }
-func Report(ctx context.Context, cfg config.Memory, id string) (string, error) {
-	db, err := reader(cfg, id)
+func Report(ctx context.Context, path, id string) (string, error) {
+	db, err := reader(path, id)
 	if err != nil {
 		return "", err
 	}
@@ -106,8 +100,8 @@ func Report(ctx context.Context, cfg config.Memory, id string) (string, error) {
 	run, err := db.Get(ctx, id)
 	return run.Report, err
 }
-func Replay(ctx context.Context, cfg config.Memory, id string) ([]contract.Event, error) {
-	db, err := reader(cfg, id)
+func Replay(ctx context.Context, path, id string) ([]contract.Event, error) {
+	db, err := reader(path, id)
 	if err != nil {
 		return nil, err
 	}

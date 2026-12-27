@@ -55,7 +55,22 @@ Otherwise the model clones what it needs using Git.
   harness records completed output before removing its capture directory,
   then supplies the result and removal notice to the model.
 
-Use the run ID emitted by the CLI:
+## Run storage
+
+The harness writes the run status, ordered events and final report to SQLite.
+The model uses the current conversation in RAM. It does not query previous runs.
+
+```yaml
+storage:
+  driver: sqlite
+  path: ./data/runs.db
+```
+
+In existing v1 configurations, rename `memory:` to `storage:` and **keep the
+same path** to retain access to prior runs. The old key remains supported.
+Specify only one of the two keys.
+
+Use the run ID printed by the CLI to retrieve the report or print the event log.
 
 ```sh
 ./bin/incident report --config harness.yaml --run-id RUN_ID

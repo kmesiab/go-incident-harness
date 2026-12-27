@@ -85,19 +85,19 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) error {
 	return err
 }
 func readStored(ctx context.Context, path, cmd, id string, out io.Writer) error {
-	cfg, err := config.LoadMemory(path)
+	dbPath, err := config.LoadStoragePath(path)
 	if err != nil {
 		return err
 	}
 	if cmd == "report" {
-		report, err := application.Report(ctx, cfg, id)
+		report, err := application.Report(ctx, dbPath, id)
 		if err != nil {
 			return err
 		}
 		_, err = fmt.Fprintln(out, report)
 		return err
 	}
-	events, err := application.Replay(ctx, cfg, id)
+	events, err := application.Replay(ctx, dbPath, id)
 	if err != nil {
 		return err
 	}

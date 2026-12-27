@@ -53,12 +53,10 @@ type Limits struct {
 	MaxOutputBytes int `yaml:"max_output_bytes"`
 }
 type Credential struct{ Env map[string]string }
-type Memory struct{ Driver, Path string }
-
-func (m Memory) Valid() bool { return m.Driver == contract.StorageDriverSQLite && m.Path != "" }
+type storage struct{ Driver, Path string }
 
 type Config struct {
-	Version         int
+	StoragePath     string `yaml:"-"`
 	Sentinel        contract.SentinelMode
 	Agent           Agent
 	Environment     Environment
@@ -66,7 +64,6 @@ type Config struct {
 	Credentials     map[string]Credential
 	Permissions     struct{ Mode string }
 	Limits          Limits
-	Memory          Memory
 	Output          struct{ Format, Directory string }
 	InstructionText string `yaml:"-"`
 }
@@ -89,18 +86,33 @@ func read(path string) ([]byte, error) {
 	return b, e
 }
 
-func loadDocument(path string, target any) error {
-	b, e := read(path)
-	if e != nil {
-		return e
+// Launch uses the strict Config schema. Recovery ignores launch fields, so
+// report and replay work without the original prompt or worker configuration.
+func loadDocument[T any](path string, launch *T) (string, error) {
+	var doc struct {
+		Version         int
+		Storage, Memory *storage
+		Launch          T `yaml:",inline"`
+	}
+	b, err := read(path)
+	if err != nil {
+		return "", err
 	}
 	d := yaml.NewDecoder(bytes.NewReader(b))
 	d.KnownFields(true)
 	var trailing any
-	if d.Decode(target) != nil || d.Decode(&trailing) != io.EOF {
-		return errors.New("invalid YAML configuration: expected one document matching schema")
+	if d.Decode(&doc) != nil || d.Decode(&trailing) != io.EOF {
+		return "", errors.New("invalid YAML configuration: expected one document matching schema")
 	}
-	return nil
+	if doc.Storage != nil && doc.Memory != nil {
+		return "", errors.New("configure only one of storage and memory")
+	}
+	db := cmp.Or(doc.Storage, doc.Memory)
+	if doc.Version != 1 || db == nil || db.Driver != contract.StorageDriverSQLite || db.Path == "" {
+		return "", errors.New("expected version 1 with SQLite storage and a database path")
+	}
+	*launch = doc.Launch
+	return filepath.Abs(resolve(path, db.Path))
 }
 
 func resolve(base, path string) string {
@@ -116,14 +128,13 @@ func Load(path string) (Config, error) {
 	if e != nil {
 		return c, e
 	}
-	if e = loadDocument(path, &c); e != nil {
+	if c.StoragePath, e = loadDocument(path, &c); e != nil {
 		return c, e
 	}
 	if e = c.validate(); e != nil {
 		return c, e
 	}
 	c.Agent.Instructions = resolve(path, c.Agent.Instructions)
-	c.Memory.Path = resolve(path, c.Memory.Path)
 	c.Output.Directory = resolve(path, c.Output.Directory)
 	instructions, e := read(c.Agent.Instructions)
 	if e != nil {
@@ -136,22 +147,8 @@ func Load(path string) (Config, error) {
 	return c, nil
 }
 
-// Recovery must work even if the original prompt or image is unavailable.
-func LoadMemory(path string) (Memory, error) {
-	var c struct {
-		Version int
-		Memory  Memory
-		Launch  map[string]any `yaml:",inline"`
-	}
-	if err := loadDocument(path, &c); err != nil {
-		return Memory{}, err
-	}
-	if c.Version != 1 || !c.Memory.Valid() {
-		return Memory{}, errors.New("expected v1 SQLite memory configuration")
-	}
-	var err error
-	c.Memory.Path, err = filepath.Abs(resolve(path, c.Memory.Path))
-	return c.Memory, err
+func LoadStoragePath(path string) (string, error) {
+	return loadDocument(path, new(map[string]any))
 }
 
 func (c *Config) validate() error {
@@ -161,12 +158,12 @@ func (c *Config) validate() error {
 	switch err := c.Sentinel.Validate(); {
 	case err != nil:
 		return err
-	case c.Version != 1 || c.Permissions.Mode != "read-only":
-		return errors.New("expected version 1 with read-only permissions")
+	case c.Permissions.Mode != "read-only":
+		return errors.New("expected read-only permissions")
 	case strings.TrimSpace(a.Model) == "" || a.Instructions == "" || !envRE.MatchString(a.APIKeyEnv):
 		return errors.New("invalid agent model, instructions or api_key_env")
-	case !c.Memory.Valid() || c.Output.Format != "markdown" || c.Output.Directory == "":
-		return errors.New("sqlite memory path and markdown output directory required")
+	case c.Output.Format != "markdown" || c.Output.Directory == "":
+		return errors.New("markdown output directory required")
 	case l.Timeout <= 0 || l.MaxIterations < 1 || l.MaxTokens < 0:
 		return errors.New("invalid timeout, iteration or token limit")
 	case env.Workspace == "":

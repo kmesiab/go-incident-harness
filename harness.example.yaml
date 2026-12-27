@@ -26,9 +26,9 @@ limits:
   max_iterations: 30
   # max_tokens: 30000  # Optional cumulative token cutoff; omitted/0 disables it.
   max_output_bytes: 262144
-memory:
+storage:
   driver: sqlite
-  path: ./data/memory.db
+  path: ./data/runs.db
 output:
   format: markdown
   directory: ./reports

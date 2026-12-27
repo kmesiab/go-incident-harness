@@ -95,6 +95,22 @@ worker, use only its configured network, and retain Docker isolation controls.
 
 ## Run and recovery
 
+`storage.path` points to the SQLite database. Relative paths resolve from
+the YAML file's directory. Both `report` and `replay` open it read-only.
+Replay prints recorded events in order without executing commands again.
+
+For an existing database at `./data/memory.db`, this is a complete recovery
+configuration when saved beside the original YAML file.
+
+```yaml
+version: 1
+storage: {driver: sqlite, path: ./data/memory.db}
+```
+
+Version 1 also accepts the legacy `memory` key. Use one key per configuration.
+No file rename or schema migration is needed. Changing the path to the new
+example's `./data/runs.db` would point the harness at a different database.
+
 The started event records the model, operator-instruction hash, configured
 limits, image and repository intents. Inventory records the resolved image
 ID and repository commits. Record the config and credential scope separately. Review the RCA against the recorded evidence before applying a fix

@@ -40,7 +40,8 @@ func TestRecoverAfterProvisionFailure(t *testing.T) {
 		t.Fatalf("%s %v", report, err)
 	}
 	t.Setenv("OPENROUTER_API_KEY", "")
-	if err = os.WriteFile(path, []byte("version: 1\nmemory: {driver: sqlite, path: ./data/memory.db}\n"), 0600); err != nil {
+	legacy := "version: 1\nmemory: {driver: sqlite, path: ./data/runs.db}\n"
+	if err = os.WriteFile(path, []byte(legacy), 0600); err != nil {
 		t.Fatal(err)
 	}
 	recoverRun := func(cmd string) string {
@@ -59,5 +60,11 @@ func TestRecoverAfterProvisionFailure(t *testing.T) {
 		event.Metadata == nil || event.Metadata.ConfiguredImage != "incident-worker:local" ||
 		event.Task != "inspect [REDACTED]" || strings.Contains(replay, "fixture-secret") {
 		t.Fatal(replay)
+	}
+	if err = os.WriteFile(path, []byte(legacy+"storage: {driver: sqlite, path: ./data/runs.db}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = execute(t.Context(), []string{"report", "--config", path, "--run-id", id}, io.Discard, io.Discard); err == nil {
+		t.Fatal("accepted both storage and memory")
 	}
 }
