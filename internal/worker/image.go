@@ -101,15 +101,20 @@ const aptExact = `for pkg do apt-cache show "$pkg" | grep -Fx "Package: $pkg" >/
 	aptInstall + `"$@"; for pkg do dpkg-query -W -f='${Status}' "$pkg" | grep -Fx "install ok installed" >/dev/null; done; rm -rf /var/lib/apt/lists/*`
 
 const nativeInstall = `if command -v apt-get >/dev/null 2>&1; then ` + aptGuard + aptUpdate + aptExact +
-	`; elif command -v apk >/dev/null 2>&1; then apk add --no-cache "$@"; elif command -v dnf >/dev/null 2>&1; then dnf -y install "$@"; dnf clean all; elif command -v microdnf >/dev/null 2>&1; then microdnf -y install "$@"; microdnf clean all; elif command -v yum >/dev/null 2>&1; then yum -y install "$@"; yum clean all; elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive install --no-recommends "$@"; zypper clean -a; elif command -v pacman >/dev/null 2>&1; then pacman -Syu --noconfirm --needed "$@"; else echo "unsupported native package manager; select a trusted image containing the requested packages and Git" >&2; exit 1; fi`
+	`; elif command -v apk >/dev/null 2>&1; then apk add --no-cache "$@";` +
+	` elif command -v dnf >/dev/null 2>&1; then dnf -y install "$@"; dnf clean all;` +
+	` elif command -v microdnf >/dev/null 2>&1; then microdnf -y install "$@"; microdnf clean all;` +
+	` elif command -v yum >/dev/null 2>&1; then yum -y install "$@"; yum clean all;` +
+	` elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive install --no-recommends "$@"; zypper clean -a;` +
+	` elif command -v pacman >/dev/null 2>&1; then pacman -Syu --noconfirm --needed "$@";` +
+	` else echo "unsupported native package manager; select a trusted image containing the requested packages and Git" >&2; exit 1; fi`
 
 // The probe has no worker credentials, repository or network.
 func needsGit(ctx context.Context, image, uid, runID string) (bool, error) {
-	name := "incident-probe-" + rand.Text()
-	probe := &container{name: name}
-	args := []string{"run", "--rm", "--name", name, "--label", "incident.harness.worker=true", "--no-healthcheck", "--log-driver=none", "--network", "none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pull=never", "--user", uid + ":" + uid, "--workdir=/", "--entrypoint=/bin/sh"}
-	args = workerOptions(args, runID, nil)
-	args = append(args, image, "-c", "if git --version >/dev/null 2>&1; then exit 0; else exit 1; fi")
+	probe := &container{name: "incident-probe-" + rand.Text()}
+	probe.spec.RunID = runID
+	args := append(probe.runArgs("--rm", uid), "--network", "none", "--read-only", "--cap-drop=ALL",
+		"--workdir=/", "--entrypoint=/bin/sh", image, "-c", "git --version >/dev/null 2>&1 || exit 1")
 	res, err := docker(ctx, nil, contract.DefaultOutputBytes, args...)
 	if err != nil || res.ExitCode != 0 && res.ExitCode != 1 {
 		return false, errors.Join(err, errors.New("cannot check mandatory Git baseline"), probe.Close())

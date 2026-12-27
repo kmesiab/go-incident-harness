@@ -54,16 +54,14 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) error {
 	default:
 		return errors.New(usage)
 	}
-	if err := flags.Parse(args[1:]); err != nil {
-		if err == flag.ErrHelp {
-			return nil
-		}
+	switch err := flags.Parse(args[1:]); {
+	case err == flag.ErrHelp:
+		return nil
+	case err != nil:
 		return err
-	}
-	if flags.NArg() != 0 {
+	case flags.NArg() != 0:
 		return errors.New("unexpected positional arguments")
-	}
-	if cmd == "report" || cmd == "replay" {
+	case cmd == "report" || cmd == "replay":
 		return readStored(ctx, *path, cmd, id, out)
 	}
 	cfg, err := config.Load(*path)

@@ -12,8 +12,8 @@ import (
 	"github.com/kmesiab/go-incident-harness/internal/config"
 	"github.com/kmesiab/go-incident-harness/internal/contract"
 	"github.com/kmesiab/go-incident-harness/internal/engine"
-	"github.com/kmesiab/go-incident-harness/internal/memory"
 	"github.com/kmesiab/go-incident-harness/internal/model"
+	"github.com/kmesiab/go-incident-harness/internal/store"
 	"github.com/kmesiab/go-incident-harness/internal/worker"
 )
 
@@ -46,10 +46,10 @@ func Run(ctx context.Context, c config.Config, req RunRequest) (contract.RunResu
 	if err != nil {
 		return empty, err
 	}
-	if err := contract.ValidateWorkerSpec(w); err != nil {
-		return empty, err
+	if !c.Memory.Valid() {
+		return empty, errors.New("invalid memory configuration")
 	}
-	db, err := memory.Open(c.Memory)
+	db, err := store.New(c.Memory.Path)
 	if err != nil {
 		return empty, err
 	}
@@ -88,11 +88,14 @@ func Run(ctx context.Context, c config.Config, req RunRequest) (contract.RunResu
 	return result, err
 }
 
-func reader(cfg config.Memory, id string) (memory.Reader, error) {
+func reader(cfg config.Memory, id string) (*store.Store, error) {
 	if !ValidRunID(id) {
 		return nil, errors.New("valid --run-id required")
 	}
-	return memory.OpenReadOnly(cfg)
+	if !cfg.Valid() {
+		return nil, errors.New("invalid memory configuration")
+	}
+	return store.OpenReadOnly(cfg.Path)
 }
 func Report(ctx context.Context, cfg config.Memory, id string) (string, error) {
 	db, err := reader(cfg, id)

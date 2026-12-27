@@ -21,13 +21,11 @@ report schema.
 | Engine budget/redaction | Cumulative usage accounting; redaction before model input or persistence | Provider completion caps, investigation strategy |
 | `internal/model` | Chat Completions transport, wire protocol, prompt/history encoding, response decoding | Docker, SQL, command policy, diagnosis |
 | `internal/worker` | Image preparation, container ownership, repository provisioning, inventory, terminal execution, Docker transport | Model API, investigation policy or durable incident records |
-| `internal/memory` | Open/close configured store and read-only access | CLI formatting or investigation logic |
-| `internal/store` | SQLite persistence and queries | Model, worker or CLI |
+| `internal/store` | SQLite persistence and read-only recovery | Model, worker or CLI |
 | `internal/contract` | Shared boundary values/interfaces and pure validation | Infrastructure imports, business workflows |
 
-Direction: CLI → application → engine/config/model/worker/memory;
-engine → contract; model and worker → contract; memory → config/store/contract;
-config and store → contract. Contract has no internal dependencies. The CLI may
+Direction: CLI → application → engine/config/model/worker/store.
+Engine, model, worker, config and store → contract. Contract has no internal dependencies. The CLI may
 use the existing Sentinel terminal-approval adapter; it must not invoke the
 engine directly. Infrastructure adapters never import one another. `make thin`
 checks direct production imports and infrastructure ownership using `go list`.

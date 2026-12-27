@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -21,7 +22,6 @@ var quoted = regexp.MustCompile(`(` + assign + `)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]
 var field = regexp.MustCompile(`(?i)(authorization\s*[:=]\s*(?:bearer|basic)\s+|` + assign + `)[^\s"'\x60,;]+`)
 var private = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`)
 var atom = regexp.MustCompile(`"(?:[^"\\]|\\.)*(?:"|$)|` + assign + `[\[{]|[\[{]|[\w.+-]+`)
-var assignment = regexp.MustCompile(assign + `[\[{]`)
 
 type redactor struct {
 	secrets   []string
@@ -29,17 +29,16 @@ type redactor struct {
 }
 
 func newRedactor(host []string, env map[string]string, public []string) redactor {
-	r := redactor{secrets: slices.Clone(host)}
+	var r redactor
+	secrets := slices.Clone(host)
 	for k, v := range env {
 		if slices.Contains(public, k) || v == "" {
 			continue
 		}
-		r.secrets = append(r.secrets, v)
+		secrets = append(secrets, v)
 		if parts := uri.FindStringSubmatch(v); parts != nil {
-			password, err := url.PathUnescape(parts[2])
-			if err != nil {
-				password = parts[2]
-			}
+			decoded, _ := url.PathUnescape(parts[2])
+			password := cmp.Or(decoded, parts[2])
 			// Match any mix of literal and percent-encoded bytes without rewriting other escapes.
 			var pattern strings.Builder
 			for _, ch := range password {
@@ -49,25 +48,28 @@ func newRedactor(host []string, env map[string]string, public []string) redactor
 			if re, err := regexp.Compile(pattern.String()); err == nil {
 				r.passwords = append(r.passwords, re)
 			}
-			r.secrets = append(r.secrets, password, parts[2])
+			secrets = append(secrets, password, parts[2])
 		}
 	}
-	for _, v := range r.secrets {
+	for _, v := range secrets {
 		if strings.Contains(v, "'") {
-			r.secrets = append(r.secrets, "'"+strings.ReplaceAll(v, "'", `'\''`)+"'")
+			secrets = append(secrets, "'"+strings.ReplaceAll(v, "'", `'\''`)+"'")
 		}
 	}
-	slices.SortFunc(r.secrets, func(a, b string) int { return len(b) - len(a) })
+	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
+	for _, v := range secrets {
+		if v != "" {
+			encoded, _ := json.Marshal(v)
+			r.secrets = append(r.secrets, string(encoded[1:len(encoded)-1]), v)
+		}
+	}
+	r.secrets = slices.Compact(r.secrets)
 	return r
 }
 
 func (r redactor) plain(s string) string {
 	for _, v := range r.secrets {
-		if v != "" {
-			encoded, _ := json.Marshal(v)
-			s = strings.ReplaceAll(s, string(encoded[1:len(encoded)-1]), redacted)
-			s = strings.ReplaceAll(s, v, redacted)
-		}
+		s = strings.ReplaceAll(s, v, redacted)
 	}
 	for _, re := range r.passwords {
 		s = re.ReplaceAllString(s, redacted)
@@ -84,8 +86,7 @@ func (r redactor) plain(s string) string {
 // Consume one sensitive value, withholding the remainder if malformed.
 func valueEnd(s string, i int) int {
 	d := json.NewDecoder(strings.NewReader(s[i:]))
-	var raw json.RawMessage
-	if d.Decode(&raw) != nil {
+	if d.Decode(new(json.RawMessage)) != nil {
 		return len(s)
 	}
 	return i + int(d.InputOffset())
@@ -105,12 +106,11 @@ func (r redactor) text(s string) string {
 			continue
 		}
 		token := s[i:end]
-		value := redacted
-		closed := true
+		replacement := []byte(`"[REDACTED]"`)
 		switch {
 		case token[0] == '"':
-			closed = len(token) > 1 && token[len(token)-1] == '"'
-			if !closed {
+			open := len(token) == 1 || token[len(token)-1] != '"'
+			if open {
 				token += `"`
 			}
 			var decoded string
@@ -122,42 +122,37 @@ func (r redactor) text(s string) string {
 				i = len(s) - len(strings.TrimLeft(rest[1:], " \t\r\n"))
 				end = valueEnd(s, i)
 			} else {
-				value = r.text(decoded)
-				if value == decoded {
+				clean := r.text(decoded)
+				if clean == decoded {
 					continue
 				}
+				replacement, _ = json.Marshal(clean)
+			}
+			if open {
+				replacement = replacement[:len(replacement)-1]
 			}
 		case token == "{" || token == "[":
-			for _, v := range r.secrets {
-				if strings.HasPrefix(v, token) && strings.HasPrefix(s[i:], v) && json.Valid([]byte(v)) {
-					end = i + len(v)
-					break
-				}
-			}
-			if end == i+1 {
+			n := slices.IndexFunc(r.secrets, func(v string) bool { return strings.HasPrefix(s[i:], v) && json.Valid([]byte(v)) })
+			if n < 0 {
 				continue
 			}
-		case assignment.MatchString(token):
+			end = i + len(r.secrets[n])
+		case strings.ContainsAny(token, "[{"):
 			i = end - 1
-			out.WriteString(r.plain(s[start:i]))
-			out.WriteString(redacted)
-			start = valueEnd(s, i)
-			continue
+			end = valueEnd(s, i)
+			replacement = []byte(redacted)
 		default:
 			if i == 0 || !json.Valid([]byte(token)) || !strings.ContainsAny(s[i-1:i], " ,:[\t\n\r") {
 				continue
 			}
-			value = r.plain(token)
-			if value == token {
+			clean := r.plain(token)
+			if clean == token {
 				continue
 			}
+			replacement, _ = json.Marshal(clean)
 		}
 		out.WriteString(r.plain(s[start:i]))
-		encoded, _ := json.Marshal(value)
-		if !closed {
-			encoded = encoded[:len(encoded)-1]
-		}
-		out.Write(encoded)
+		out.Write(replacement)
 		start = end
 	}
 	out.WriteString(r.plain(s[start:]))

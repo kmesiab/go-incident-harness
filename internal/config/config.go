@@ -55,6 +55,8 @@ type Limits struct {
 type Credential struct{ Env map[string]string }
 type Memory struct{ Driver, Path string }
 
+func (m Memory) Valid() bool { return m.Driver == contract.StorageDriverSQLite && m.Path != "" }
+
 type Config struct {
 	Version         int
 	Sentinel        contract.SentinelMode
@@ -144,7 +146,7 @@ func LoadMemory(path string) (Memory, error) {
 	if err := loadDocument(path, &c); err != nil {
 		return Memory{}, err
 	}
-	if c.Version != 1 || c.Memory.Driver != contract.StorageDriverSQLite || c.Memory.Path == "" {
+	if c.Version != 1 || !c.Memory.Valid() {
 		return Memory{}, errors.New("expected v1 SQLite memory configuration")
 	}
 	var err error
@@ -163,7 +165,7 @@ func (c *Config) validate() error {
 		return errors.New("expected version 1 with read-only permissions")
 	case strings.TrimSpace(a.Model) == "" || a.Instructions == "" || !envRE.MatchString(a.APIKeyEnv):
 		return errors.New("invalid agent model, instructions or api_key_env")
-	case c.Memory.Driver != contract.StorageDriverSQLite || c.Memory.Path == "" || c.Output.Format != "markdown" || c.Output.Directory == "":
+	case !c.Memory.Valid() || c.Output.Format != "markdown" || c.Output.Directory == "":
 		return errors.New("sqlite memory path and markdown output directory required")
 	case l.Timeout <= 0 || l.MaxIterations < 1 || l.MaxTokens < 0:
 		return errors.New("invalid timeout, iteration or token limit")
@@ -179,15 +181,8 @@ func (c *Config) validate() error {
 		return errors.New("invalid agent.endpoint")
 	}
 	spec, err := c.ResolveWorkerSpec(nil)
-	if err != nil {
-		return err
-	}
 	env.User, env.Network, l.MaxOutputBytes = spec.User, spec.Network, spec.MaxOutputBytes
-	if spec.User == contract.WorkerUserIncident {
-		env.WorkspaceScratchMiB = new(ScratchMiB(spec.WorkspaceScratchMiB))
-		env.TmpScratchMiB = new(ScratchMiB(spec.TmpScratchMiB))
-	}
-	return contract.ValidateWorkerSpec(spec)
+	return err
 }
 
 func (c Config) WorkerSpec() contract.WorkerSpec {
@@ -263,6 +258,9 @@ func (c Config) ResolveWorkerSpec(lookup func(string) (string, bool)) (contract.
 				w.PublicEnvKeys = append(w.PublicEnvKeys, dest)
 			}
 		}
+	}
+	if err := contract.ValidateWorkerSpec(w); err != nil {
+		return contract.WorkerSpec{}, err
 	}
 	return w, nil
 }

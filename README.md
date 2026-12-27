@@ -70,8 +70,8 @@ Existing configurations that reference the repository's old `AGENTS.md` runtime 
 
 ```sh
 make test      # unit and local HTTP/SQLite tests
-make check     # all Go lines <= 3000, package boundaries, format, vet, race, build
-make verify    # check, example configs, and real Docker integration
+make check     # all Go lines <= 3000, package boundaries, format, vet, race, build, example configs
+make verify    # check and real Docker integration
 make integration # requires live Docker; fails if Docker unavailable
 ```
 

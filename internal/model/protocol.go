@@ -62,22 +62,20 @@ func buildRequest(model string, in contract.Input) (request, error) {
 	payload := content(map[string]any{"task": in.Task, "inventory": in.Inventory})
 	messages := []message{{Role: "system", Content: policy}, {Role: roleUser, Content: payload}}
 	updates := in.JobUpdates
-	for i := 0; i < len(in.History); {
-		first := in.History[i]
-		index := len(messages)
-		messages = append(messages, message{Role: roleAssistant, Content: first.AssistantContent})
-		for {
-			e := in.History[i]
-			args := content(map[string]string{"shell": e.Command.Shell})
-			call := toolCall{ID: e.ToolCallID, Type: "function", Function: function{Name: "command", Arguments: args}}
-			messages[index].ToolCalls = append(messages[index].ToolCalls, call)
-			messages = append(messages, message{Role: "tool", ToolCallID: e.ToolCallID, Content: content(e.Result)})
-			i++
-			if i == len(in.History) || first.Batch == 0 || in.History[i].Batch != first.Batch {
-				break
-			}
+	var assistant int
+	for i, e := range in.History {
+		if i == 0 || e.Batch == 0 || e.Batch != in.History[i-1].Batch {
+			assistant = len(messages)
+			messages = append(messages, message{Role: roleAssistant, Content: e.AssistantContent})
 		}
-		for len(updates) > 0 && updates[0].AfterExchange == i {
+		args := content(map[string]string{"shell": e.Command.Shell})
+		call := toolCall{ID: e.ToolCallID, Type: "function", Function: function{Name: "command", Arguments: args}}
+		messages[assistant].ToolCalls = append(messages[assistant].ToolCalls, call)
+		messages = append(messages, message{Role: "tool", ToolCallID: e.ToolCallID, Content: content(e.Result)})
+		for len(updates) > 0 && updates[0].AfterExchange == i+1 {
+			if i+1 < len(in.History) && e.Batch != 0 && e.Batch == in.History[i+1].Batch {
+				return request{}, ErrInvalidRequest
+			}
 			e := updates[0].Event
 			job := map[string]any{"kind": e.Kind, "batch": e.Batch, "tool_call_id": e.ToolCallID, "message": e.Message}
 			if e.Result != nil {

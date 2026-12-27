@@ -24,7 +24,7 @@ jobs:
       - run: go mod verify
       - run: make check
       - run: make vuln-check inventory
-      - run: go test -coverprofile=coverage.out ./...
+      - run: go test -coverpkg=./... -coverprofile=coverage.out ./...
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: coverage

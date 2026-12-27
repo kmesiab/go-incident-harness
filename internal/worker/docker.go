@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -60,12 +61,15 @@ func (*Docker) Provision(ctx context.Context, s contract.WorkerSpec) (contract.W
 
 var proxyKeys = []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"}
 
-func workerOptions(args []string, id string, env map[string]string) []string {
-	if id != "" {
+func (c *container) runArgs(mode, uid string) []string {
+	args := []string{"run", "--no-healthcheck", "--log-driver=none", mode, "--name", c.name,
+		"--label", "incident.harness.worker=true", "--user", uid + ":" + uid,
+		"--security-opt=no-new-privileges", "--pull=never"}
+	if id := c.spec.RunID; id != "" {
 		args = append(args, "--label", "incident.harness.run="+id)
 	}
 	for _, key := range proxyKeys {
-		if _, ok := env[key]; !ok {
+		if _, ok := c.spec.Env[key]; !ok {
 			args = append(args, "--env", key+"=")
 		}
 	}
@@ -78,16 +82,13 @@ func (c *container) github() bool {
 
 func (c *container) start(ctx context.Context, uid string) (err error) {
 	s := c.spec
-	args := []string{"run", "--no-healthcheck", "--log-driver=none", "--detach", "--name", c.name,
-		"--label", "incident.harness.worker=true", "--network", s.Network, "--user", uid + ":" + uid,
-		"--security-opt=no-new-privileges", "--workdir", s.Workspace, "--env", "HOME=" + s.Workspace,
-		"--init", "--pull=never", "--entrypoint=" + s.Shell}
+	args := append(c.runArgs("--detach", uid), "--init", "--network", s.Network,
+		"--workdir", s.Workspace, "--env", "HOME="+s.Workspace, "--entrypoint="+s.Shell)
 	if uid != "0" {
 		args = append(args, "--read-only", "--cap-drop=ALL",
 			"--tmpfs", fmt.Sprintf("/workspace:rw,nosuid,nodev,exec,size=%dm,uid=10001,gid=10001,mode=0700", s.WorkspaceScratchMiB),
 			"--tmpfs", fmt.Sprintf("/tmp:rw,nosuid,nodev,exec,size=%dm,mode=1777", s.TmpScratchMiB))
 	}
-	args = workerOptions(args, s.RunID, s.Env)
 	check := "git --version"
 	if c.github() {
 		check += " && command -v gh >/dev/null 2>&1"
@@ -100,14 +101,11 @@ func (c *container) start(ctx context.Context, uid string) (err error) {
 		if e != nil {
 			return e
 		}
-		defer func() { err = errors.Join(err, os.Remove(f.Name())) }()
+		defer func() { err = errors.Join(err, f.Close(), os.Remove(f.Name())) }()
 		for key, value := range s.Env {
 			if _, e = fmt.Fprintf(f, "%s=%s\n", key, value); e != nil {
-				return errors.Join(e, f.Close())
+				return e
 			}
-		}
-		if e = f.Close(); e != nil {
-			return e
 		}
 		args = append(args, "--env-file", f.Name())
 	}
@@ -159,13 +157,10 @@ func docker(ctx context.Context, input io.Reader, limit int, args ...string) (co
 	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()
 	r := contract.Result{Stdout: string(out.data), Stderr: string(diag.data), Truncated: out.truncated || diag.truncated, ExitCode: cmd.ProcessState.ExitCode()}
-	if ctx.Err() != nil {
-		return r, ctx.Err()
-	}
 	if _, ok := err.(*exec.ExitError); ok {
 		err = nil
 	}
-	return r, err
+	return r, cmp.Or(ctx.Err(), err)
 }
 
 var errExit = errors.New("docker command failed")

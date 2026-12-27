@@ -2,6 +2,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -46,18 +47,17 @@ type run struct {
 }
 
 func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, err error) {
-	if deps.Model == nil || deps.Environment == nil || deps.Store == nil || deps.Sentinel.Mode.Validate() != nil ||
-		strings.TrimSpace(s.Task) == "" || strings.TrimSpace(s.Instructions) == "" || s.Worker.MaxOutputBytes <= 0 {
-		return c.RunResult{}, errors.New("invalid investigation configuration")
-	}
-	if s.Worker.Workspace != c.WorkerWorkspace {
-		return c.RunResult{}, errors.New("worker workspace must be /workspace")
-	}
-	if s.Timeout <= 0 || s.MaxIterations <= 0 || s.MaxTokens < 0 {
-		return c.RunResult{}, errors.New("positive time and iteration limits and a nonnegative optional token limit required")
-	}
-	r := run{Dependencies: deps, spec: s, redactor: newRedactor(s.Secrets, s.Worker.Env, s.Worker.PublicEnvKeys)}
 	w := s.Worker
+	switch {
+	case deps.Model == nil || deps.Environment == nil || deps.Store == nil || deps.Sentinel.Mode.Validate() != nil ||
+		strings.TrimSpace(s.Task) == "" || strings.TrimSpace(s.Instructions) == "" || w.MaxOutputBytes <= 0:
+		return out, errors.New("invalid investigation configuration")
+	case w.Workspace != c.WorkerWorkspace:
+		return out, errors.New("worker workspace must be /workspace")
+	case s.Timeout <= 0 || s.MaxIterations <= 0 || s.MaxTokens < 0:
+		return out, errors.New("positive time and iteration limits and a nonnegative optional token limit required")
+	}
+	r := run{Dependencies: deps, spec: s, redactor: newRedactor(s.Secrets, w.Env, w.PublicEnvKeys)}
 	fields := []string{w.Image, w.Workspace, w.Shell, w.Network, w.User}
 	for k, v := range w.Env {
 		fields = append(fields, k, v)
@@ -66,7 +66,7 @@ func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, er
 		fields = append(fields, repo.Name, repo.URL, repo.Description, repo.Revision)
 	}
 	if slices.ContainsFunc(slices.Concat(fields, w.Tools, w.Packages), r.hostSecret) {
-		return c.RunResult{}, errors.New("worker configuration contains a host-only secret")
+		return out, errors.New("worker configuration contains a host-only secret")
 	}
 	ctx, cancel := context.WithTimeout(parent, s.Timeout)
 	defer cancel()
@@ -77,9 +77,9 @@ func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, er
 	r.input = c.Input{Task: r.text(s.Task), Instructions: r.text(s.Instructions)}
 	if err := r.emit(ctx, &c.Event{Kind: c.EventStarted, Task: r.input.Task, Metadata: r.metadata(s.Metadata)}); err != nil {
 		if r.uncertain {
-			return c.RunResult{}, fmt.Errorf("started event append outcome uncertain (run_id=%s): %s", w.RunID, r.text(err.Error()))
+			return out, fmt.Errorf("started event append outcome uncertain (run_id=%s): %s", w.RunID, r.text(err.Error()))
 		}
-		return c.RunResult{}, errors.New(r.text(err.Error()))
+		return out, errors.New(r.text(err.Error()))
 	}
 	defer func() {
 		fail := func(label string, e error) {
@@ -106,8 +106,7 @@ func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, er
 		r.out.Finalized = e == nil
 		out = r.out
 	}()
-	err = r.investigate(ctx, w)
-	if err != nil {
+	if err = r.investigate(ctx, w); err != nil {
 		err = errors.New(r.text(err.Error()))
 		r.out.Report = "Investigation incomplete: " + err.Error()
 	}
@@ -144,15 +143,13 @@ func (r *run) exhausted(reason string) error {
 	return errors.New(reason)
 }
 
-func (r *run) investigate(ctx context.Context, w c.WorkerSpec) error {
-	var err error
+func (r *run) investigate(ctx context.Context, w c.WorkerSpec) (err error) {
 	if r.OnStarted != nil {
 		if err = r.OnStarted(w.RunID); err != nil {
 			return err
 		}
 	}
-	r.worker, err = r.Environment.Provision(ctx, w)
-	if err != nil {
+	if r.worker, err = r.Environment.Provision(ctx, w); err != nil {
 		return err
 	}
 	if r.worker == nil {
@@ -163,40 +160,37 @@ func (r *run) investigate(ctx context.Context, w c.WorkerSpec) error {
 		return err
 	}
 	r.input.Inventory = r.inv(inv)
-	if err = r.emit(ctx, &c.Event{Kind: c.EventInventory, Inventory: &r.input.Inventory}); err != nil {
-		return err
-	}
-	for r.out.Iterations < r.spec.MaxIterations {
-		limit := r.spec.MaxTokens
-		if limit > 0 && r.out.Tokens >= limit {
+	err = r.emit(ctx, &c.Event{Kind: c.EventInventory, Inventory: &r.input.Inventory})
+	limit := r.spec.MaxTokens
+	for err == nil {
+		remaining := limit - r.out.Tokens
+		switch {
+		case r.out.Iterations >= r.spec.MaxIterations:
+			return r.exhausted("iteration limit exhausted")
+		case limit > 0 && remaining <= 0:
 			return r.exhausted("token limit exhausted")
 		}
 		if err = r.collect(ctx, ctx, false); err != nil {
 			return err
 		}
-		d, e := r.Model.Decide(ctx, r.input)
+		d, modelErr := r.Model.Decide(ctx, r.input)
 		r.out.Iterations++
-		remaining := limit - r.out.Tokens
 		r.out.Tokens += min(max(d.Tokens, 0), math.MaxInt-r.out.Tokens)
-		if limit > 0 && d.Tokens > remaining {
-			return r.exhausted("provider exceeded remaining token allowance")
-		}
-		if limit > 0 && d.Tokens <= 0 {
-			return errors.Join(e, errors.New("provider did not report positive token usage"))
-		}
-		if e != nil && !errors.Is(e, c.ErrModelProtocol) {
-			return e
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
 		r.input.Feedback = ""
 		switch {
-		case e != nil || (len(d.Calls) == 0) == (d.Report == ""):
+		case limit > 0 && d.Tokens > remaining:
+			return r.exhausted("provider exceeded remaining token allowance")
+		case limit > 0 && d.Tokens <= 0:
+			return errors.Join(modelErr, errors.New("provider did not report positive token usage"))
+		case modelErr != nil && !errors.Is(modelErr, c.ErrModelProtocol):
+			return modelErr
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case modelErr != nil || (len(d.Calls) == 0) == (d.Report == ""):
 			r.input.Feedback = "Previous model response did not follow the decision protocol. Return a valid decision using the specified format."
 			msg := r.input.Feedback
-			if e != nil {
-				msg = e.Error() + "\nRejected response detail (redacted): " + d.Diagnostic
+			if modelErr != nil {
+				msg = modelErr.Error() + "\nRejected response detail (redacted): " + d.Diagnostic
 			}
 			msg, _ = bounded(r.text(msg), maxDiagnosticBytes)
 			err = r.emit(ctx, &c.Event{Kind: c.EventProtocolRejected, Tokens: d.Tokens, Message: msg})
@@ -210,37 +204,30 @@ func (r *run) investigate(ctx context.Context, w c.WorkerSpec) error {
 		default:
 			err = r.batch(ctx, d)
 		}
-		if err != nil {
-			return err
-		}
 	}
-	return r.exhausted("iteration limit exhausted")
+	return err
 }
 
 func (r *run) batch(ctx context.Context, d c.Decision) error {
 	// Reserve safe IDs first so generated IDs can't shadow later calls.
-	used := map[string]bool{}
-	for i, call := range d.Calls {
-		if r.text(call.ID) != call.ID {
-			d.Calls[i].ID = ""
-		} else if call.ID != "" {
-			if used[call.ID] {
+	reserved := map[string]bool{}
+	for _, call := range d.Calls {
+		if call.ID != "" && r.text(call.ID) == call.ID {
+			if reserved[call.ID] {
 				return errors.New("duplicate tool call ID")
 			}
-			used[call.ID] = true
+			reserved[call.ID] = true
 		}
 	}
 	batch := r.out.Iterations
 	for i, call := range d.Calls {
-		if call.ID == "" {
+		if !reserved[call.ID] {
 			call.ID = fmt.Sprintf("call_%d_%d", batch, i+1)
-			for used[call.ID] {
+			for reserved[call.ID] {
 				call.ID += "_"
 			}
-			used[call.ID] = true
 		}
-		cmd := call.Command
-		cmd.CWD = r.spec.Worker.Workspace
+		cmd := c.Command{Shell: call.Command.Shell, CWD: r.spec.Worker.Workspace}
 		if r.hostSecret(cmd.Shell) {
 			return errors.New("model command contains a host-only secret")
 		}
@@ -263,10 +250,9 @@ func (r *run) batch(ctx context.Context, d c.Decision) error {
 			res, err = r.worker.Exec(ctx, cmd)
 		}
 		// Remember handles before committing so cancellation can still be audited.
-		j := &job{batch: batch, id: call.ID, dir: res.JobDirectory, exit: res.ExitCode, duration: res.Duration}
-		if res.CompletedCapture != "" {
-			j.foreground, j.dir, res.CompletedCapture = true, res.CompletedCapture, ""
-		}
+		dir := cmp.Or(res.CompletedCapture, res.JobDirectory)
+		j := &job{batch: batch, id: call.ID, dir: dir, exit: res.ExitCode, duration: res.Duration, foreground: res.CompletedCapture != ""}
+		res.CompletedCapture = ""
 		if j.dir != "" {
 			r.jobs = append(r.jobs, j)
 		}
@@ -296,6 +282,7 @@ type job struct {
 }
 
 func (r *run) collect(ctx, audit context.Context, final bool) error {
+	r.jobs = slices.DeleteFunc(r.jobs, func(j *job) bool { return j.dir == "" })
 	if r.uncertain && len(r.jobs) > 0 {
 		return errors.New("previous event append outcome unknown")
 	}
@@ -304,14 +291,10 @@ func (r *run) collect(ctx, audit context.Context, final bool) error {
 			return err
 		}
 	}
-	r.jobs = slices.DeleteFunc(r.jobs, func(j *job) bool { return j.dir == "" })
 	return audit.Err()
 }
 
 func (r *run) observe(ctx, audit context.Context, j *job, final bool) error {
-	if j.dir == "" {
-		return nil
-	}
 	collector, _ := r.worker.(c.JobCollector)
 	emit := func(kind c.EventKind, msg string, res *c.Result) error {
 		e := c.Event{Kind: kind, Message: r.text(msg), Result: res, Batch: j.batch, ToolCallID: j.id}
@@ -329,15 +312,14 @@ func (r *run) observe(ctx, audit context.Context, j *job, final bool) error {
 			if result.ExitCode >= 0 {
 				j.exit = result.ExitCode
 			}
-			if result.Duration > 0 {
-				j.duration = result.Duration
-			}
+			j.duration = cmp.Or(max(result.Duration, 0), j.duration)
 		}
 		if !ready && !final {
 			return nil
 		}
 		msg := "completed job output collected"
-		if !ready || err != nil {
+		captured := ready && err == nil
+		if !captured {
 			result = c.Result{ExitCode: j.exit}
 			msg = "job output unavailable before worker cleanup"
 			if err != nil {
@@ -351,7 +333,7 @@ func (r *run) observe(ctx, audit context.Context, j *job, final bool) error {
 		if e := emit(c.EventJobResult, msg, &result); e != nil {
 			return e
 		}
-		if !ready || err != nil {
+		if !captured {
 			j.dir = ""
 			return nil
 		}

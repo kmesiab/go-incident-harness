@@ -14,6 +14,7 @@ vet:
 race:
 	$(GO) test -race ./...
 check: thin fmt-check vet race build
+	@for cfg in harness.example.yaml benchmarks/weird-earth/*.yaml; do bin/incident validate --config "$$cfg" || exit 1; done
 worker-image:
 	"$(DOCKER)" build -t $(IMAGE) .
 browser-image:
@@ -49,6 +50,5 @@ thin:
 	@$(GO) list -f '{{.ImportPath}} {{join .Imports " "}}' ./... | awk -f .github/dependencies.awk
 
 verify: check
-	@for cfg in harness.example.yaml benchmarks/weird-earth/*.yaml; do bin/incident validate --config "$$cfg" || exit 1; done
 	$(GO) test -run '^$$' -tags=docker_integration ./tests/integration
 	$(MAKE) integration

@@ -40,14 +40,14 @@ mkdir -m 700 -- "$dir" || exit 125
 echo "$$" > "$dir/supervisor.tmp" && mv "$dir/supervisor.tmp" "$dir/supervisor" || fail 'unable to publish worker supervisor'
 mkfifo "$dir/stdout.pipe" "$dir/stderr.pipe" || fail 'unable to create worker output pipes'
 capture() {
-    file=$1
     if command -v head >/dev/null; then
-        head -c "$limit" > "$file.partial" || return 1
+        head -c "$limit"
     else
-        dd bs=1 count="$limit" > "$file.partial" 2>/dev/null || return 1
-    fi
+        dd bs=1 count="$limit" 2>/dev/null
+    fi > "$file.partial" || return 1
     cat >/dev/null || return 1
-    if [ "$(wc -c < "$file.partial")" -eq "$limit" ]; then
+    size=$(wc -c < "$file.partial") || return 1
+    if [ "$size" -eq "$limit" ]; then
         rm "$file.partial" && echo "output truncated at $cap bytes" > "$file.truncated" || return 1
     else
         mv "$file.partial" "$file" || return 1
@@ -56,7 +56,7 @@ capture() {
 }
 for stream in stdout stderr; do
     file=$dir/$stream
-    (capture "$file" || { cat >/dev/null; : > "$file.failed"; }) < "$file.pipe" &
+    (capture || { cat >/dev/null; : > "$file.failed"; }) < "$file.pipe" &
 done
 group=0
 if command -v setsid >/dev/null; then group=1; fi
@@ -83,7 +83,7 @@ if read -r end rest < /proc/uptime && read -r start < "$dir/started"; then
 fi
 echo "$duration" > "$dir/duration"
 for i in 1 2 3 4 5; do
-    [ -f "$dir/stdout.done" ] && [ -f "$dir/stderr.done" ] && break
+    ` + streamsDone + ` && break
     sleep 0.1
 done
 echo "$code" > "$dir/status.tmp" && mv "$dir/status.tmp" "$dir/status" || {
@@ -91,6 +91,7 @@ echo "$code" > "$dir/status.tmp" && mv "$dir/status.tmp" "$dir/status" || {
     exit 125
 }`
 
+const streamsDone = `[ -f "$dir/stdout.done" ] && [ -f "$dir/stderr.done" ]`
 const launchCommand = `dir=$1
 i=${2:-0}
 alive() { read -r supervisor < "$dir/supervisor" && kill -0 "$supervisor" 2>/dev/null; }
@@ -105,13 +106,13 @@ if [ -f "$dir/launch.failed" ]; then
     echo failed
     cat "$dir/launch.failed" >&2
     exit 125
-elif [ ! -d "$dir" ]; then echo missing
+elif [ ! -d "$dir" ]; then echo 'worker job directory missing' >&2; exit 125
 elif [ -f "$dir/status.failed" ]; then cat "$dir/status.failed" >&2; exit 125
 elif [ -f "$dir/status" ]; then
     read -r code < "$dir/status" || exit 125
     read -r duration < "$dir/duration" || duration=-1
     state=pending
-    [ -f "$dir/stdout.done" ] && [ -f "$dir/stderr.done" ] && state=done
+    ` + streamsDone + ` && state=done
     if [ -f "$dir/stdout.failed" ] || [ -f "$dir/stderr.failed" ]; then state=capture-failed; fi
     echo "$state $code $duration"
 elif "$running"; then
@@ -122,7 +123,7 @@ fi`
 
 const observeCommand = launchCommand
 const completed = `dir=$1
-[ -f "$dir/status" ] && [ -f "$dir/stdout.done" ] && [ -f "$dir/stderr.done" ] || exit 125
+[ -f "$dir/status" ] && ` + streamsDone + ` || exit 125
 [ ! -f "$dir/stdout.failed" ] && [ ! -f "$dir/stderr.failed" ] || exit 125
 `
 const readCommandOutput = completed + `
@@ -195,20 +196,17 @@ func (c *container) observe(ctx context.Context, dir, action, polls string) (con
 	if err != nil {
 		return r, false, err
 	}
-	if m.ExitCode == launcherExit && !m.Truncated && strings.TrimSpace(m.Stdout) == "failed" {
-		r.ExitCode = launcherExit
-		return r, true, errors.New(m.Stderr)
-	}
 	if m.Truncated {
 		return r, false, errors.New("worker diagnostic output truncated")
+	}
+	if m.ExitCode == launcherExit && strings.TrimSpace(m.Stdout) == "failed" {
+		r.ExitCode = launcherExit
+		return r, true, errors.New(m.Stderr)
 	}
 	if m.ExitCode != 0 {
 		return r, false, fmt.Errorf("unable to observe worker job (exit %d): %s", m.ExitCode, strings.TrimSpace(m.Stderr))
 	}
 	f := strings.Fields(m.Stdout)
-	if len(f) == 1 && f[0] == "missing" {
-		return r, false, errors.New("worker job directory missing")
-	}
 	if len(f) != 3 {
 		return r, false, errors.New("invalid worker job metadata")
 	}
@@ -222,29 +220,25 @@ func (c *container) observe(ctx context.Context, dir, action, polls string) (con
 	}
 	r.ExitCode = n
 	r.Duration, err = captureDuration(f[2])
+	if err != nil || f[0] == "pending" {
+		return r, false, err
+	}
+	if f[0] == "capture-failed" {
+		return r, true, errors.New(captureFailedMessage)
+	}
+	out, err := docker(ctx, nil, s.MaxOutputBytes, append(prefix, readCommandOutput, "incident-output", dir)...)
 	if err != nil {
 		return r, false, err
 	}
-	switch f[0] {
-	case "pending":
-		return r, false, nil
-	case "capture-failed":
-		return r, true, errors.New(captureFailedMessage)
+	switch out.ExitCode {
+	case 0:
+		r.Stdout, r.Stderr, r.Truncated = out.Stdout, out.Stderr, out.Truncated
+	case 124:
+		r.Truncated = true
 	default:
-		out, err := docker(ctx, nil, s.MaxOutputBytes, append(prefix, readCommandOutput, "incident-output", dir)...)
-		if err != nil {
-			return r, false, err
-		}
-		switch out.ExitCode {
-		case 0:
-			r.Stdout, r.Stderr, r.Truncated = out.Stdout, out.Stderr, out.Truncated
-		case 124:
-			r.Truncated = true
-		default:
-			return r, false, errors.New("unable to read worker command output")
-		}
-		return r, true, nil
+		return r, false, errors.New("unable to read worker command output")
 	}
+	return r, true, nil
 }
 
 func (c *container) ReleaseJob(ctx context.Context, dir string) error {

@@ -2,8 +2,7 @@
 BEGIN {
   root = "github.com/kmesiab/go-incident-harness/"
   deps["cmd/incident"] = "application config engine"
-  deps["application"] = "config contract engine memory model worker"
-  deps["memory"] = "config contract store"
+  deps["application"] = "config contract engine model store worker"
   deps["contract"] = ""
   deps["config"] = deps["engine"] = deps["store"] = deps["model"] = deps["worker"] = "contract"
   owner["database/sql"] = owner["modernc.org/sqlite"] = "store"
