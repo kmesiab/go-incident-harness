@@ -335,7 +335,7 @@ func (r *run) observe(ctx, audit context.Context, j *job, final bool) error {
 			}
 		}
 		if j.lastObservationErr != nil {
-			msg += "; last observation error: " + j.lastObservationErr.Error()
+			msg += "; observation failed: " + j.lastObservationErr.Error()
 		}
 		result.Duration, result.JobDirectory = j.duration, j.dir
 		if e := emit(c.EventJobResult, msg, &result); e != nil {
