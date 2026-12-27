@@ -21,7 +21,7 @@ jobs:
           remaining=get('key')['limit_remaining']
           print('Budget available', 'at least requested amount' if remaining is None or remaining>=4 else 'under requested limit')
           m=get('models/z-ai/glm-5.4/endpoints')
-          print('Context',m['context_length'])
+          print('Context', m.get('context_length'), list(m))
           for p in m['endpoints'][:16]:
-              print('Provider',p['provider_name'],p['context_length'],p.get('max_completion_tokens'),p['pricing'])
+              print('Provider',p.get('provider_name'),p.get('context_length'),p.get('max_completion_tokens'),p.get('pricing'))
           PY
