@@ -64,13 +64,13 @@ func TestWorkstation(t *testing.T) {
 	data := fmt.Sprintf(`version: 1
 agent: {model: test, instructions: prompt, endpoint: %s/chat, api_key_env: TEST_MODEL_KEY, allow_loopback_http: true}
 environment: {image: %s, user: root, network: %s, workspace: /workspace, shell: /bin/bash, packages: [tree]}
-repositories: [{name: app, url: https://github.com/kmesiab/weird-earth, revision: HEAD}]
+repositories: [{name: app, url: https://github.com/kmesiab/weird-earth, revision: %s}]
 credentials: {postgres: {env: {PGPASSWORD: TEST_PW}}}
 permissions: {mode: read-only}
 limits: {timeout: 10m, max_iterations: 30, max_tokens: 50}
 storage: {driver: sqlite, path: db}
 output: {format: markdown, directory: reports}
-`, server.URL, os.Getenv("BROWSER_IMAGE"), network)
+`, server.URL, os.Getenv("BROWSER_IMAGE"), network, revision)
 	if err := os.WriteFile(cfg, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -95,13 +95,14 @@ output: {format: markdown, directory: reports}
 	}
 }
 
+const revision = "b3b45cc34077fb0e93f64ac7561fccc4d0ab9918a5be2e89798dd6e6ac645b40"
 const browser = `set -euo pipefail
 test ! -S /var/run/docker.sock
 test -z "${TEST_MODEL_KEY:-}"
 test -n "$PGPASSWORD"
 printf '%s\n' "$PGPASSWORD"
 command -v tree
-git -C app rev-parse HEAD
+test "$(git -C app rev-parse HEAD)" = "` + revision + `"
 test -s app/internal/dashboard/static/index.html
 sleep 6
 python3 -m http.server 8787 --bind 127.0.0.1 --directory app/internal/dashboard/static >/tmp/server.log 2>&1 &

@@ -26,12 +26,14 @@ type Dependencies struct {
 }
 
 type Spec struct {
-	Worker                   c.WorkerSpec
-	Instructions, Task       string
-	Timeout                  time.Duration
-	MaxIterations, MaxTokens int
-	Secrets                  []string
-	Metadata                 *c.RunMetadata
+	Worker        c.WorkerSpec
+	Instructions  string
+	Task          string
+	Timeout       time.Duration
+	MaxIterations int
+	MaxTokens     int
+	Secrets       []string
+	Metadata      *c.RunMetadata
 }
 
 type run struct {
@@ -275,10 +277,15 @@ func (r *run) batch(ctx context.Context, d c.Decision) error {
 }
 
 type job struct {
-	batch, exit                    int
-	id, dir                        string
-	duration                       time.Duration
-	foreground, recorded, retrying bool
+	batch              int
+	exit               int
+	id                 string
+	dir                string
+	duration           time.Duration
+	foreground         bool
+	recorded           bool
+	retrying           bool
+	lastObservationErr error
 }
 
 func (r *run) collect(ctx, audit context.Context, final bool) error {
@@ -314,6 +321,7 @@ func (r *run) observe(ctx, audit context.Context, j *job, final bool) error {
 			}
 			j.duration = cmp.Or(max(result.Duration, 0), j.duration)
 		}
+		j.lastObservationErr = cmp.Or(err, j.lastObservationErr)
 		if !ready && !final {
 			return nil
 		}
@@ -322,12 +330,12 @@ func (r *run) observe(ctx, audit context.Context, j *job, final bool) error {
 		if !captured {
 			result = c.Result{ExitCode: j.exit}
 			msg = "job output unavailable before worker cleanup"
-			if err != nil {
-				msg += "; observation failed: " + err.Error()
-			}
 			if j.exit < 0 {
 				msg += "; exit status unknown"
 			}
+		}
+		if j.lastObservationErr != nil {
+			msg += "; last observation error: " + j.lastObservationErr.Error()
 		}
 		result.Duration, result.JobDirectory = j.duration, j.dir
 		if e := emit(c.EventJobResult, msg, &result); e != nil {

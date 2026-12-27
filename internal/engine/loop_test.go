@@ -36,8 +36,10 @@ func TestAuthorizationAndBudget(t *testing.T) {
 	}
 	defer db.Close()
 	deps := engine.Dependencies{Model: client, Environment: denied{}, Store: db, Sentinel: engine.Sentinel{Mode: c.SentinelPrompt}}
+	worker := c.WorkerSpec{MaxOutputBytes: c.DefaultOutputBytes}
+	worker.Workspace = c.WorkerWorkspace
 	for _, limit := range []int{4, 5} {
-		spec := engine.Spec{Worker: c.DefaultWorkerSpec(c.WorkerSpec{}), Task: "test", Instructions: "inspect", Timeout: time.Minute, MaxIterations: 2, MaxTokens: limit}
+		spec := engine.Spec{Worker: worker, Task: "test", Instructions: "inspect", Timeout: time.Minute, MaxIterations: 2, MaxTokens: limit}
 		result, err := engine.Run(t.Context(), deps, spec)
 		if err == nil || result.Status != c.StatusBudgetExhausted || result.Tokens != 5 || !result.Finalized {
 			t.Fatalf("%+v %v", result, err)

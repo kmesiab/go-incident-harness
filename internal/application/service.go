@@ -19,13 +19,11 @@ import (
 
 var runIDRE = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$")
 
-func ValidRunID(id string) bool { return runIDRE.MatchString(id) }
-
 type RunRequest struct {
-	Event, Task string
-	Approve     engine.Approval
-	OnStarted   func(string) error
-	OnFinished  func(id, status string) error
+	Event     string
+	Task      string
+	Approve   engine.Approval
+	OnStarted func(string) error
 }
 
 func Run(ctx context.Context, c config.Config, req RunRequest) (contract.RunResult, error) {
@@ -52,7 +50,7 @@ func Run(ctx context.Context, c config.Config, req RunRequest) (contract.RunResu
 	}
 	defer db.Close()
 	deps := engine.Dependencies{
-		Model: client, Environment: worker.New(), Store: db,
+		Model: client, Environment: &worker.Docker{}, Store: db,
 		Sentinel:  engine.Sentinel{Mode: c.Sentinel, Approve: req.Approve},
 		OnStarted: req.OnStarted,
 	}
@@ -75,10 +73,6 @@ func Run(ctx context.Context, c config.Config, req RunRequest) (contract.RunResu
 		MaxTokens: limits.MaxTokens, Secrets: []string{key},
 	}
 	result, err := engine.Run(ctx, deps, spec)
-	if result.RunID != "" && req.OnFinished != nil {
-		err = errors.Join(err, req.OnFinished(result.RunID, string(result.Status)))
-	}
-
 	if result.Finalized {
 		err = errors.Join(err, writeReport(c.Output.Directory, result.RunID, result.Report))
 	}
@@ -86,7 +80,7 @@ func Run(ctx context.Context, c config.Config, req RunRequest) (contract.RunResu
 }
 
 func reader(path, id string) (*store.Store, error) {
-	if !ValidRunID(id) {
+	if !runIDRE.MatchString(id) {
 		return nil, errors.New("valid --run-id required")
 	}
 	return store.OpenReadOnly(path)
@@ -113,7 +107,7 @@ func Replay(ctx context.Context, path, id string) ([]contract.Event, error) {
 // owner-readable file. Publish only after the temporary file is complete;
 // linking cannot overwrite an existing report or follow a destination symlink.
 func writeReport(dir, id, report string) error {
-	if !ValidRunID(id) {
+	if !runIDRE.MatchString(id) {
 		return errors.New("invalid run ID")
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {

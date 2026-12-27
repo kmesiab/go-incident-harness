@@ -27,26 +27,29 @@ const defaultAPIKeyEnv = "OPENROUTER_API_KEY"
 var envRE = regexp.MustCompile("^[A-Z_][A-Z0-9_]*$")
 
 type Agent struct {
-	Role, Model, Instructions, Endpoint string
-	APIKeyEnv                           string `yaml:"api_key_env"`
-	AllowLoopbackHTTP                   bool   `yaml:"allow_loopback_http"`
+	Role              string
+	Model             string
+	Instructions      string
+	Endpoint          string
+	APIKeyEnv         string `yaml:"api_key_env"`
+	AllowLoopbackHTTP bool   `yaml:"allow_loopback_http"`
 }
 
 type ScratchMiB int64
 
 func (v *ScratchMiB) UnmarshalYAML(node *yaml.Node) error {
-	if node.Tag != "!!int" {
-		return errors.New("scratch size must be a whole number of MiB")
+	if node.Tag != "!!int" || node.Decode((*int64)(v)) != nil || *v <= 0 {
+		return errors.New("scratch size must be a positive whole number of MiB")
 	}
-	return node.Decode((*int64)(v))
+	return nil
 }
 
 type Environment struct {
-	Image, User, Workspace, Shell, Network string
-	Tools, Packages                        []string
-	WorkspaceScratchMiB                    *ScratchMiB `yaml:"workspace_scratch_mib"`
-	TmpScratchMiB                          *ScratchMiB `yaml:"tmp_scratch_mib"`
+	contract.WorkerSettings `yaml:",inline"`
+	WorkspaceScratchMiB     ScratchMiB `yaml:"workspace_scratch_mib"`
+	TmpScratchMiB           ScratchMiB `yaml:"tmp_scratch_mib"`
 }
+
 type Limits struct {
 	Timeout        time.Duration
 	MaxIterations  int `yaml:"max_iterations"`
@@ -54,18 +57,24 @@ type Limits struct {
 	MaxOutputBytes int `yaml:"max_output_bytes"`
 }
 type Credential struct{ Env map[string]string }
-type storage struct{ Driver, Path string }
+type storage struct {
+	Driver string
+	Path   string
+}
 
 type Config struct {
-	StoragePath     string `yaml:"-"`
-	Sentinel        contract.SentinelMode
-	Agent           Agent
-	Environment     Environment
-	Repositories    []contract.Repository
-	Credentials     map[string]Credential
-	Permissions     struct{ Mode string }
-	Limits          Limits
-	Output          struct{ Format, Directory string }
+	StoragePath  string `yaml:"-"`
+	Sentinel     contract.SentinelMode
+	Agent        Agent
+	Environment  Environment
+	Repositories []contract.Repository
+	Credentials  map[string]Credential
+	Permissions  struct{ Mode string }
+	Limits       Limits
+	Output       struct {
+		Format    string
+		Directory string
+	}
 	InstructionText string `yaml:"-"`
 }
 
@@ -91,9 +100,10 @@ func read(path string) ([]byte, error) {
 // report and replay work without the original prompt or worker configuration.
 func loadDocument[T any](path string, launch *T) (string, error) {
 	var doc struct {
-		Version         int
-		Storage, Memory *storage
-		Launch          T `yaml:",inline"`
+		Version int
+		Storage *storage
+		Memory  *storage
+		Launch  T `yaml:",inline"`
 	}
 	b, err := read(path)
 	if err != nil {
@@ -154,7 +164,7 @@ func LoadStoragePath(path string) (string, error) {
 
 func (c *Config) validate() error {
 	c.Sentinel = cmp.Or(c.Sentinel, contract.SentinelAuto)
-	a, env, l := &c.Agent, &c.Environment, &c.Limits
+	a, l := &c.Agent, &c.Limits
 	if (a.Endpoint == "" || a.Endpoint == openRouterEndpoint) && (a.APIKeyEnv == "" || a.APIKeyEnv == defaultAPIKeyEnv) {
 		a.Endpoint, a.APIKeyEnv = openRouterEndpoint, defaultAPIKeyEnv
 	}
@@ -169,30 +179,11 @@ func (c *Config) validate() error {
 		return errors.New("markdown output directory required")
 	case l.Timeout <= 0 || l.MaxIterations < 1 || l.MaxTokens < 0:
 		return errors.New("invalid timeout, iteration or token limit")
-	case env.Workspace == "":
-		return errors.New("environment.workspace must be /workspace")
-	case env.Shell == "":
-		return errors.New("environment.shell must be /bin/bash or /bin/sh")
-	case env.WorkspaceScratchMiB != nil && *env.WorkspaceScratchMiB == 0:
-		return errors.New("environment.workspace_scratch_mib must be positive")
-	case env.TmpScratchMiB != nil && *env.TmpScratchMiB == 0:
-		return errors.New("environment.tmp_scratch_mib must be positive")
 	case !contract.ValidEndpoint(a.Endpoint, a.AllowLoopbackHTTP):
 		return errors.New("invalid agent.endpoint: set both endpoint and api_key_env for a custom provider")
 	}
-	spec, err := c.ResolveWorkerSpec(nil)
-	env.User, env.Network, l.MaxOutputBytes = spec.User, spec.Network, spec.MaxOutputBytes
+	_, err := c.resolveWorkerSpec(nil)
 	return err
-}
-
-func (c Config) WorkerSpec() contract.WorkerSpec {
-	e := c.Environment
-	return contract.DefaultWorkerSpec(contract.WorkerSpec{
-		Image: e.Image, User: e.User, Workspace: e.Workspace, Shell: e.Shell, Network: e.Network,
-		Tools: e.Tools, Packages: e.Packages, Repositories: c.Repositories, MaxOutputBytes: c.Limits.MaxOutputBytes,
-		WorkspaceScratchMiB: int64(*cmp.Or(e.WorkspaceScratchMiB, new(ScratchMiB))),
-		TmpScratchMiB:       int64(*cmp.Or(e.TmpScratchMiB, new(ScratchMiB))),
-	})
 }
 
 func Assignment(path, task string) (string, error) {
@@ -220,7 +211,10 @@ func (c Config) TrustedInstructions() string {
 }
 
 // Only public fields may appear in the transcript without redaction.
-var providers = map[string]struct{ public, private []string }{
+var providers = map[string]struct {
+	public  []string
+	private []string
+}{
 	"aws": {strings.Fields("AWS_REGION AWS_DEFAULT_REGION"), strings.Fields("AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN")},
 	"azure": {
 		strings.Fields("AZURE_STORAGE_ACCOUNT AZURE_CLIENT_ID AZURE_TENANT_ID ARM_CLIENT_ID ARM_TENANT_ID ARM_SUBSCRIPTION_ID"),
@@ -233,9 +227,15 @@ var providers = map[string]struct{ public, private []string }{
 }
 
 // With nil lookup, validate references without accessing the host environment.
-func (c Config) ResolveWorkerSpec(lookup func(string) (string, bool)) (contract.WorkerSpec, error) {
-	w := c.WorkerSpec()
-	w.Env = map[string]string{}
+func (c Config) resolveWorkerSpec(lookup func(string) (string, bool)) (contract.WorkerSpec, error) {
+	w := contract.DefaultWorkerSpec(contract.WorkerSpec{
+		WorkerSettings:      c.Environment.WorkerSettings,
+		WorkspaceScratchMiB: int64(c.Environment.WorkspaceScratchMiB),
+		TmpScratchMiB:       int64(c.Environment.TmpScratchMiB),
+		Repositories:        c.Repositories,
+		MaxOutputBytes:      c.Limits.MaxOutputBytes,
+		Env:                 map[string]string{},
+	})
 	for name, profile := range c.Credentials {
 		allow, ok := providers[name]
 		if !ok || len(profile.Env) == 0 {
@@ -270,7 +270,7 @@ func (c Config) ResolveRun() (contract.WorkerSpec, string, error) {
 	if !ok || strings.TrimSpace(key) == "" || strings.ContainsAny(key, "\x00\r\n") {
 		return contract.WorkerSpec{}, "", errors.New("missing or invalid model API key")
 	}
-	spec, err := c.ResolveWorkerSpec(os.LookupEnv)
+	spec, err := c.resolveWorkerSpec(os.LookupEnv)
 	if err != nil {
 		return contract.WorkerSpec{}, "", err
 	}

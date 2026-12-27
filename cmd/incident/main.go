@@ -77,11 +77,11 @@ func execute(ctx context.Context, args []string, out, errOut io.Writer) error {
 		_, err := fmt.Fprintf(out, "run_id=%s\n", id)
 		return err
 	}
-	req.OnFinished = func(id, status string) error {
-		_, err := fmt.Fprintf(out, "run_id=%s status=%s\n", id, status)
-		return err
+	result, err := application.Run(ctx, cfg, req)
+	if result.RunID != "" {
+		_, writeErr := fmt.Fprintf(out, "run_id=%s status=%s\n", result.RunID, result.Status)
+		err = errors.Join(err, writeErr)
 	}
-	_, err = application.Run(ctx, cfg, req)
 	return err
 }
 func readStored(ctx context.Context, path, cmd, id string, out io.Writer) error {

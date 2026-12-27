@@ -8,10 +8,6 @@ import (
 	"github.com/kmesiab/go-incident-harness/internal/contract"
 )
 
-const roleAssistant = "assistant"
-const roleUser = "user"
-const invalidInput = "invalid_input"
-
 type function struct {
 	Name        string          `json:"name"`
 	Arguments   string          `json:"arguments,omitempty"`
@@ -60,13 +56,13 @@ func buildRequest(model string, in contract.Input) (request, error) {
 		policy += "\nPrevious tool call error: " + in.Feedback
 	}
 	payload := content(map[string]any{"task": in.Task, "inventory": in.Inventory})
-	messages := []message{{Role: "system", Content: policy}, {Role: roleUser, Content: payload}}
+	messages := []message{{Role: "system", Content: policy}, {Role: "user", Content: payload}}
 	updates := in.JobUpdates
 	var assistant int
 	for i, e := range in.History {
 		if i == 0 || e.Batch == 0 || e.Batch != in.History[i-1].Batch {
 			assistant = len(messages)
-			messages = append(messages, message{Role: roleAssistant, Content: e.AssistantContent})
+			messages = append(messages, message{Role: "assistant", Content: e.AssistantContent})
 		}
 		args := content(map[string]string{"shell": e.Command.Shell})
 		call := toolCall{ID: e.ToolCallID, Type: "function", Function: function{Name: "command", Arguments: args}}
@@ -81,7 +77,7 @@ func buildRequest(model string, in contract.Input) (request, error) {
 			if e.Result != nil {
 				job["result"] = e.Result
 			}
-			messages = append(messages, message{Role: roleUser, Content: content(map[string]any{"job_event": job})})
+			messages = append(messages, message{Role: "user", Content: content(map[string]any{"job_event": job})})
 			updates = updates[1:]
 		}
 	}

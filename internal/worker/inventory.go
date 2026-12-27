@@ -27,7 +27,7 @@ func (c *container) Inventory(ctx context.Context) (contract.Inventory, error) {
 	}
 	for _, name := range c.spec.Tools {
 		res, _ := c.exec(ctx, c.spec.Workspace, c.spec.Shell, "-c", `command -v -- "$1"`, "inventory", name)
-		inv.Tools[name] = cmp.Or(res, contract.ToolUnavailable)
+		inv.Tools[name] = cmp.Or(res, "unavailable")
 	}
 	for name := range c.spec.Env {
 		inv.Access = append(inv.Access, "environment key configured: "+name+" (access unverified)")

@@ -121,7 +121,6 @@ elif "$running"; then
 else exit 125
 fi`
 
-const observeCommand = launchCommand
 const completed = `dir=$1
 [ -f "$dir/status" ] && ` + streamsDone + ` || exit 125
 [ ! -f "$dir/stdout.failed" ] && [ ! -f "$dir/stderr.failed" ] || exit 125

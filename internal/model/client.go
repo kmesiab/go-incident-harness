@@ -17,8 +17,10 @@ import (
 const maxResponseBytes = 2 << 20
 
 type Config struct {
-	Endpoint, Model, APIKey string
-	AllowLoopbackHTTP       bool
+	Endpoint          string
+	Model             string
+	APIKey            string
+	AllowLoopbackHTTP bool
 }
 type Client struct {
 	cfg  Config
@@ -48,17 +50,13 @@ func New(cfg Config) (*Client, error) {
 	}}, nil
 }
 
-var ErrProtocol = contract.ErrModelProtocol
+func protocolError(code string) error { return fmt.Errorf("%w: %s", contract.ErrModelProtocol, code) }
 
-func protocolError(code string) error { return fmt.Errorf("%w: %s", ErrProtocol, code) }
-
-var ErrInvalidRequest = errors.New("invalid local model request: " + invalidInput)
+var ErrInvalidRequest = errors.New("invalid local model request: invalid_input")
 
 var ErrTransport = errors.New("model request failed")
-var ErrStatus = errors.New("model endpoint rejected request")
 var ErrResponseBlocked = errors.New("model response was blocked")
 var ErrUpstream = errors.New("model provider reported a failure")
-var ErrResponseTooLarge = errors.New("model response exceeds 2 MiB; provider usage unavailable")
 
 func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decision, error) {
 	body, err := buildRequest(c.cfg.Model, in)
@@ -83,14 +81,14 @@ func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decisi
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return empty, fmt.Errorf("%w: HTTP %d", ErrStatus, resp.StatusCode)
+		return empty, fmt.Errorf("model endpoint rejected request: HTTP %d", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return empty, cmp.Or(ctx.Err(), ErrTransport)
 	}
 	if len(raw) > maxResponseBytes {
-		return empty, ErrResponseTooLarge
+		return empty, errors.New("model response exceeds 2 MiB; provider usage unavailable")
 	}
 	return decodeResponse(raw)
 }

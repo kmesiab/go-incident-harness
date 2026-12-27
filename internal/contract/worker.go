@@ -28,7 +28,6 @@ var (
 )
 
 func ValidateWorkerSpec(s WorkerSpec) error {
-	s = DefaultWorkerSpec(s)
 	switch {
 	case s.User != WorkerUserRoot && s.User != WorkerUserIncident:
 		return errors.New("environment.user must be root or incident")
@@ -42,9 +41,9 @@ func ValidateWorkerSpec(s WorkerSpec) error {
 		return errors.New("invalid environment.image")
 	case s.Workspace != WorkerWorkspace:
 		return errors.New("environment.workspace must be /workspace")
-	case s.Shell != WorkerShell && s.Shell != "/bin/sh":
+	case s.Shell != "/bin/bash" && s.Shell != "/bin/sh":
 		return errors.New("environment.shell must be /bin/bash or /bin/sh")
-	case !workerName.MatchString(s.Network) || s.Network == NetworkHost || s.Network == NetworkBridge || s.Network == NetworkDefault:
+	case !workerName.MatchString(s.Network) || s.Network == "host" || s.Network == "bridge" || s.Network == "default":
 		return errors.New("environment.network must be none or operator-provisioned diagnostic network")
 	case s.RunID != "" && !workerRunID.MatchString(s.RunID):
 		return errors.New("invalid run ID")
@@ -70,13 +69,14 @@ func ValidateWorkerSpec(s WorkerSpec) error {
 			return err
 		}
 	}
-	return errors.Join(checkNames(s.Tools, safeTool, "required tool"), ValidatePackages(s.Packages))
+	return errors.Join(
+		checkNames(s.Tools, safeTool, "required tool"),
+		checkNames(s.Packages, packageName, "environment.packages package name"),
+	)
 }
 
 func DefaultWorkerSpec(s WorkerSpec) WorkerSpec {
 	s.User = cmp.Or(s.User, WorkerUserIncident)
-	s.Workspace = cmp.Or(s.Workspace, WorkerWorkspace)
-	s.Shell = cmp.Or(s.Shell, WorkerShell)
 	s.Network = cmp.Or(s.Network, NetworkNone)
 	s.MaxOutputBytes = cmp.Or(s.MaxOutputBytes, DefaultOutputBytes)
 	if s.User == WorkerUserIncident {
@@ -84,10 +84,6 @@ func DefaultWorkerSpec(s WorkerSpec) WorkerSpec {
 		s.TmpScratchMiB = cmp.Or(s.TmpScratchMiB, DefaultTmpScratchMiB)
 	}
 	return s
-}
-
-func ValidatePackages(packages []string) error {
-	return checkNames(packages, packageName, "environment.packages package name")
 }
 
 func checkNames(names []string, allowed *regexp.Regexp, label string) error {

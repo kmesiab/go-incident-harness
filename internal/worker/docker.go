@@ -18,14 +18,13 @@ import (
 
 type Docker struct{}
 
-func New() *Docker { return &Docker{} }
-
 type container struct {
-	name, imageProvenance string
-	spec                  contract.WorkerSpec
-	revisions             map[string]string
-	gaps                  []string
-	closed                atomic.Bool
+	name            string
+	imageProvenance string
+	spec            contract.WorkerSpec
+	revisions       map[string]string
+	gaps            []string
+	closed          atomic.Bool
 }
 
 func (*Docker) Provision(ctx context.Context, s contract.WorkerSpec) (contract.Worker, error) {
@@ -33,7 +32,7 @@ func (*Docker) Provision(ctx context.Context, s contract.WorkerSpec) (contract.W
 	if err := contract.ValidateWorkerSpec(s); err != nil {
 		return nil, err
 	}
-	if s.Network != "none" {
+	if s.Network != contract.NetworkNone {
 		network, err := checked(ctx, nil, "network", "inspect", "--format", "{{.Name}} {{.Driver}}", s.Network)
 		fields := strings.Fields(network)
 		if err != nil || len(fields) != 2 || fields[0] != s.Network || fields[1] == "host" || fields[1] == "null" {
@@ -41,7 +40,7 @@ func (*Docker) Provision(ctx context.Context, s contract.WorkerSpec) (contract.W
 		}
 	}
 	uid := "10001"
-	if s.User == "root" {
+	if s.User == contract.WorkerUserRoot {
 		uid = "0"
 	}
 	image, provenance, err := prepareImage(ctx, s.Image, s.Packages, uid, s.RunID)

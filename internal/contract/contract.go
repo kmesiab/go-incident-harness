@@ -16,7 +16,6 @@ type EventKind string
 type SentinelMode string
 
 const (
-	StatusRunning         RunStatus = "running"
 	StatusComplete        RunStatus = "complete"
 	StatusIncomplete      RunStatus = "incomplete"
 	StatusBudgetExhausted RunStatus = "budget_exhausted"
@@ -32,12 +31,9 @@ const (
 	EventReport           EventKind = "report"
 	EventProtocolRejected EventKind = "protocol_rejected"
 
-	WorkerWorkspace                            = "/workspace"
-	WorkerShell                                = "/bin/bash"
-	NetworkNone                                = "none"
-	NetworkHost, NetworkBridge, NetworkDefault = "host", "bridge", "default"
-	DefaultOutputBytes                         = 256 << 10
-	ToolUnavailable                            = "unavailable"
+	WorkerWorkspace    = "/workspace"
+	NetworkNone        = "none"
+	DefaultOutputBytes = 256 << 10
 
 	StorageDriverSQLite              = "sqlite"
 	SentinelAuto        SentinelMode = "auto"
@@ -68,14 +64,25 @@ func (m SentinelMode) Validate() error {
 	return nil
 }
 
+type WorkerSettings struct {
+	Image     string
+	User      string
+	Workspace string
+	Shell     string
+	Network   string
+	Tools     []string
+	Packages  []string
+}
+
 type WorkerSpec struct {
-	RunID, Image, User, Workspace, Shell, Network string
-	Tools, Packages                               []string
-	Repositories                                  []Repository
-	WorkspaceScratchMiB, TmpScratchMiB            int64
-	Env                                           map[string]string
-	PublicEnvKeys                                 []string // unclassified values must be redacted
-	MaxOutputBytes                                int
+	WorkerSettings
+	RunID               string
+	Repositories        []Repository
+	WorkspaceScratchMiB int64
+	TmpScratchMiB       int64
+	Env                 map[string]string
+	PublicEnvKeys       []string // unclassified values must be redacted
+	MaxOutputBytes      int
 }
 type Inventory struct {
 	Environment            string            `json:"environment,omitempty"`
@@ -131,11 +138,12 @@ type Decision struct {
 	Diagnostic string        `json:"-"` // rejected visible tool arguments, redacted by the engine
 }
 type Input struct {
-	Instructions, Task string
-	Inventory          Inventory
-	History            []Exchange
-	JobUpdates         []JobUpdate
-	Feedback           string
+	Instructions string
+	Task         string
+	Inventory    Inventory
+	History      []Exchange
+	JobUpdates   []JobUpdate
+	Feedback     string
 }
 
 type JobUpdate struct {
