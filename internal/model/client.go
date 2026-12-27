@@ -14,7 +14,6 @@ import (
 	"github.com/kmesiab/go-incident-harness/internal/contract"
 )
 
-const defaultEndpoint = "https://api.openai.com/v1/chat/completions"
 const maxResponseBytes = 2 << 20
 
 type Config struct {
@@ -27,7 +26,6 @@ type Client struct {
 }
 
 func New(cfg Config) (*Client, error) {
-	cfg.Endpoint = cmp.Or(cfg.Endpoint, defaultEndpoint)
 	if !contract.ValidEndpoint(cfg.Endpoint, cfg.AllowLoopbackHTTP) {
 		return nil, errors.New("invalid model endpoint")
 	}

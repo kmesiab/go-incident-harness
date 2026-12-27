@@ -21,7 +21,8 @@ import (
 )
 
 const maxFile = 1 << 20
-const defaultAPIKeyEnv = "OPENAI_API_KEY"
+const openRouterEndpoint = "https://openrouter.ai/api/v1/chat/completions"
+const defaultAPIKeyEnv = "OPENROUTER_API_KEY"
 
 var envRE = regexp.MustCompile("^[A-Z_][A-Z0-9_]*$")
 
@@ -154,14 +155,16 @@ func LoadStoragePath(path string) (string, error) {
 func (c *Config) validate() error {
 	c.Sentinel = cmp.Or(c.Sentinel, contract.SentinelAuto)
 	a, env, l := &c.Agent, &c.Environment, &c.Limits
-	a.APIKeyEnv = cmp.Or(a.APIKeyEnv, defaultAPIKeyEnv)
+	if (a.Endpoint == "" || a.Endpoint == openRouterEndpoint) && (a.APIKeyEnv == "" || a.APIKeyEnv == defaultAPIKeyEnv) {
+		a.Endpoint, a.APIKeyEnv = openRouterEndpoint, defaultAPIKeyEnv
+	}
 	switch err := c.Sentinel.Validate(); {
 	case err != nil:
 		return err
 	case c.Permissions.Mode != "read-only":
 		return errors.New("expected read-only permissions")
 	case strings.TrimSpace(a.Model) == "" || a.Instructions == "" || !envRE.MatchString(a.APIKeyEnv):
-		return errors.New("invalid agent model, instructions or api_key_env")
+		return errors.New("agent.model, agent.instructions and a valid agent.api_key_env are required")
 	case c.Output.Format != "markdown" || c.Output.Directory == "":
 		return errors.New("markdown output directory required")
 	case l.Timeout <= 0 || l.MaxIterations < 1 || l.MaxTokens < 0:
@@ -174,8 +177,8 @@ func (c *Config) validate() error {
 		return errors.New("environment.workspace_scratch_mib must be positive")
 	case env.TmpScratchMiB != nil && *env.TmpScratchMiB == 0:
 		return errors.New("environment.tmp_scratch_mib must be positive")
-	case a.Endpoint != "" && !contract.ValidEndpoint(a.Endpoint, a.AllowLoopbackHTTP):
-		return errors.New("invalid agent.endpoint")
+	case !contract.ValidEndpoint(a.Endpoint, a.AllowLoopbackHTTP):
+		return errors.New("invalid agent.endpoint: set both endpoint and api_key_env for a custom provider")
 	}
 	spec, err := c.ResolveWorkerSpec(nil)
 	env.User, env.Network, l.MaxOutputBytes = spec.User, spec.Network, spec.MaxOutputBytes
@@ -240,7 +243,7 @@ func (c Config) ResolveWorkerSpec(lookup func(string) (string, bool)) (contract.
 		}
 		for dest, ref := range profile.Env {
 			public := slices.Contains(allow.public, dest)
-			if (!public && !slices.Contains(allow.private, dest)) || !envRE.MatchString(ref) || ref == c.Agent.APIKeyEnv || ref == defaultAPIKeyEnv {
+			if (!public && !slices.Contains(allow.private, dest)) || !envRE.MatchString(ref) || ref == c.Agent.APIKeyEnv || ref == defaultAPIKeyEnv || ref == "OPENAI_API_KEY" {
 				return contract.WorkerSpec{}, errors.New("invalid credential environment mapping")
 			}
 			if lookup == nil {
@@ -262,13 +265,12 @@ func (c Config) ResolveWorkerSpec(lookup func(string) (string, bool)) (contract.
 	return w, nil
 }
 
-func (c Config) ResolveRun() (contract.WorkerSpec, string, error) { return c.resolveRun(os.LookupEnv) }
-func (c Config) resolveRun(lookup func(string) (string, bool)) (contract.WorkerSpec, string, error) {
-	key, ok := lookup(c.Agent.APIKeyEnv)
+func (c Config) ResolveRun() (contract.WorkerSpec, string, error) {
+	key, ok := os.LookupEnv(c.Agent.APIKeyEnv)
 	if !ok || strings.TrimSpace(key) == "" || strings.ContainsAny(key, "\x00\r\n") {
 		return contract.WorkerSpec{}, "", errors.New("missing or invalid model API key")
 	}
-	spec, err := c.ResolveWorkerSpec(lookup)
+	spec, err := c.ResolveWorkerSpec(os.LookupEnv)
 	if err != nil {
 		return contract.WorkerSpec{}, "", err
 	}

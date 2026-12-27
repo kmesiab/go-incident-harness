@@ -36,7 +36,12 @@ cp harness.example.yaml harness.yaml
 ./bin/incident run --config harness.yaml --task 'List available tools and identify any access gaps'
 ```
 
-The example starts with no repositories, credentials or network access.
+The model client defaults to OpenRouter at `https://openrouter.ai/api/v1/chat/completions`
+and reads `OPENROUTER_API_KEY` from the host. To override either default,
+set both `agent.endpoint` and `agent.api_key_env`. The example model ID
+`openai/gpt-4.1-mini` selects a model through OpenRouter.
+
+The worker starts with no repositories, credentials or network access.
 Configure a diagnostics network and scoped identities for remote access.
 Only repositories listed in YAML are checked out before the model runs.
 Otherwise the model clones what it needs using Git.

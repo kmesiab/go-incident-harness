@@ -62,7 +62,7 @@ func TestWorkstation(t *testing.T) {
 		t.Fatal("runtime instructions unavailable")
 	}
 	data := fmt.Sprintf(`version: 1
-agent: {model: test, instructions: prompt, endpoint: %s/chat, allow_loopback_http: true}
+agent: {model: test, instructions: prompt, endpoint: %s/chat, api_key_env: TEST_MODEL_KEY, allow_loopback_http: true}
 environment: {image: %s, user: root, network: %s, workspace: /workspace, shell: /bin/bash, packages: [tree]}
 repositories: [{name: app, url: https://github.com/kmesiab/weird-earth, revision: HEAD}]
 credentials: {postgres: {env: {PGPASSWORD: TEST_PW}}}
@@ -74,7 +74,7 @@ output: {format: markdown, directory: reports}
 	if err := os.WriteFile(cfg, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("OPENAI_API_KEY", "host-only-key")
+	t.Setenv("TEST_MODEL_KEY", "host-only-key")
 	t.Setenv("TEST_PW", "test-private-value")
 	cli := func(op, flag, value string) string {
 		return run("../../bin/incident", op, "--config", cfg, flag, value)
@@ -97,7 +97,7 @@ output: {format: markdown, directory: reports}
 
 const browser = `set -euo pipefail
 test ! -S /var/run/docker.sock
-test -z "${OPENAI_API_KEY:-}"
+test -z "${TEST_MODEL_KEY:-}"
 test -n "$PGPASSWORD"
 printf '%s\n' "$PGPASSWORD"
 command -v tree

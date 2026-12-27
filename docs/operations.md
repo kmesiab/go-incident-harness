@@ -4,7 +4,12 @@
 
 - Install Go and Docker on a dedicated Linux host.
 - Build the worker image and pin its digest.
-- Set the model endpoint, model ID and API-key environment variable in YAML.
+- Set `agent.model` to an OpenRouter model ID and set `OPENROUTER_API_KEY`
+  on the host. Leave `agent.endpoint` and `agent.api_key_env` unset for OpenRouter.
+- When migrating a configuration that relied on the old OpenAI defaults,
+  set both fields explicitly to keep using that provider. A custom endpoint
+  requires its own explicit key variable, and a custom variable requires
+  an explicit endpoint.
 - Configure repositories, network and scoped credentials as required.
 - Restrict access to the report and SQLite directories.
 
