@@ -1,4 +1,4 @@
-name: Terminal-Bench 2.1 fix-git model comparison
+name: Terminal-Bench fix-git interrupted trial
 on:
   push:
     branches: [benchmark/fix-git-643cc6b]
@@ -12,13 +12,9 @@ jobs:
       matrix:
         include:
           - model: z-ai/glm-5.4
-            budget: "1.25"
-            order: original revised
+            budget: "1.16"
+            order: revised
             slug: glm
-          - model: inclusionai/ling-3.2-flash
-            budget: "0.60"
-            order: revised original
-            slug: ling
     env:
       TASK: fix-git
       DIGEST: 389b9c8247610c2c5be080b1ac00429007c2c69bf57f7f26c79f0f75ba2d5c74
@@ -148,8 +144,9 @@ jobs:
           print('Eligible routes',route(50000)['only'],flush=True)
           eligible=route(50000)['only']
           assert eligible
-          fixed='inworld/us' if 'inworld/us' in eligible else eligible[0]
-          print("Fixed route for both prompts",fixed,flush=True)
+          fixed='deepinfra/fp4' if ling else 'inworld/us'
+          assert fixed in eligible
+          print("Fixed route for this attempt",fixed,flush=True)
           class Meter(BaseHTTPRequestHandler):
               def log_message(self,*args): pass
               def do_POST(self):
@@ -192,7 +189,7 @@ jobs:
           server.serve_forever()
           PY
           python3 -m py_compile budget.py
-      - name: Run both prompts without the verifier
+      - name: Run the interrupted trial in a fresh worker
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
@@ -287,6 +284,8 @@ jobs:
           data=json.loads((root/'ctrf.json').read_text())['results']['summary']
           reward=(root/'reward.txt').read_text().strip()
           print('Official',os.environ['TASK'],data,'reward',reward)
+          for test in json.loads((root/'ctrf.json').read_text())['results']['tests']:
+              print('Check',test['name'],test['status'])
           assert data['tests']==2
           assert data['passed']+data['failed']==data['tests'] and reward in ('0','1')
           PY
@@ -332,7 +331,7 @@ jobs:
           path: record.cms
           retention-days: 2
           if-no-files-found: error
-      - name: Check both runs completed and were graded
+      - name: Check the trial completed and was graded
         run: |
           for label in $ORDER; do
             cd "records/$label"
