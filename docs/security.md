@@ -2,58 +2,81 @@
 
 ## Host and network
 
-- Use a dedicated Linux host or VM and a patched Docker daemon. The worker
-  shares the host kernel. Do not mount the Docker socket, host files, SSH
-  agent, kubeconfig or cloud configuration directories into the worker.
-- Pin worker images by digest. Scan their dependencies and review their source.
-- Network access defaults to none. For remote diagnostics, configure a
-  dedicated Docker network with external DNS and egress restrictions. A
-  Docker network name is not an egress allowlist. Block access to cloud
-  metadata and unrelated services.
+Run the CLI and Docker daemon on a dedicated Linux host or VM. The worker
+shares the host kernel. Review image sources and dependencies, pin approved
+images and keep the daemon patched. Never mount the Docker socket, host
+configuration, SSH agent or cloud credential directories into the worker.
 
-## Credentials and data
+| Boundary | Data and access |
+| --- | --- |
+| CLI host | Reads the prompt and assignment, resolves credentials, calls the configured model endpoint, controls Docker and writes SQLite and Markdown. |
+| Docker build | Can reach package repositories through the daemon's build network. Build layers may persist. |
+| Worker | Sees the configured environment, image contents, working files, command output and accessible network services. |
+| Model provider | Receives instructions, task, inventory, command history and available results after harness redaction. Review the provider's data handling and retention terms. |
 
-- Use short-lived, scoped identities. Enforce read-only access through AWS IAM,
-  Azure RBAC, GitHub permissions, database grants or the provider's own controls.
-  Verify the actual identity in staging before using it in production.
-- The worker can read credentials passed to it. Redaction does not prevent
-  use of those credentials or all forms of disclosure. Use a scoped proxy or
-  credential broker if direct exposure is unacceptable.
-- Keep the model API key on the host. Select a model endpoint and retention
-  policy suitable for the data being investigated.
-- The harness redacts known credentials and common credential patterns before
-  returning command results to the model or storing them. It is not a data
-  loss prevention system. Nonsecret configured metadata, such as region and
-  database hostname, remains visible. See
-  `internal/config/config.go` for the supported mappings.
-- Restrict access to the SQLite database and reports. Encrypt, back up and
-  delete them according to your retention policy.
+`environment.network: none` isolates runtime networking. The CLI can still
+reach OpenRouter and builds can still download packages. For remote work,
+provision a dedicated Docker network and enforce DNS and egress restrictions
+outside the harness. Block access to metadata services and unrelated systems.
+Selecting a network name alone does not enforce destination restrictions.
 
 ## Worker permissions
 
-`environment.user: root` runs as root inside the disposable container with
-normal Docker capabilities and no-new-privileges. It allows native package
-installation when the network permits it.
+The example explicitly selects `root` and `sentinel: auto`. Review both before
+using it with real data.
 
-`environment.user: incident` (the default if omitted) runs without root, with a read-only root
-filesystem, dropped capabilities and bounded writable scratch space
-(512 MiB workspace tmpfs and 128 MiB /tmp tmpfs by default). Only the
-operator's explicit positive MiB settings in `environment.workspace_scratch_mib`
-and `environment.tmp_scratch_mib` change these bounds. Root mode rejects
-these nonroot-only settings and retains the host-managed container filesystem.
+| User | Runtime permissions |
+| --- | --- |
+| `incident` (default when omitted) | UID/GID 10001, read-only root filesystem, all capabilities dropped, writable tmpfs at `/workspace` and `/tmp` with [finite quotas](configuration.md#worker). |
+| `root` | UID/GID 0 inside the container, writable container filesystem and normal Docker capabilities. The operator manages storage limits. |
 
-Neither mode changes permissions on external services. A model can follow
-instructions found in logs or repositories; enforce access outside the model.
-Sentinel auto mode runs commands as submitted. Prompt mode asks the operator
-only when the complete original command can be shown unchanged. If redaction
-changes the presentation or displaying the prompt fails, the command is denied
-without asking the operator to approve hidden syntax.
+Both modes use `no-new-privileges`. Local writes, package installation and
+remote access depend on the selected mode and network. The required
+`permissions.mode: read-only` setting expresses the operator's intent.
+Enforce read-only access through provider permissions and database grants.
+Verify the effective identity in staging before use.
+
+Sentinel applies to model commands. Automatic mode requires no confirmation.
+In prompt mode the CLI displays the command and directory and accepts
+`y` or `yes`. If redaction changes the displayed command or the prompt
+cannot be written, execution is denied. The result records exit code 126
+for a denied command. Provisioning and repository checkout occur before
+command approval. Treat repository contents, logs and tool output as
+untrusted input even with approval enabled.
+
+## Credentials and data
+
+Use short-lived, scoped identities. The [credential mappings](configuration.md#credentials)
+select host variables to supply to the worker. Worker processes can use and
+print their values. The model API key belongs on the host. Do not put secret
+values in YAML, command-line arguments, prompts, repository URLs or issues.
+
+The [redactor](../internal/engine/redaction.go) masks registered values and
+common credential patterns in model input and stored evidence. Some metadata,
+including hostnames and regions, remains visible by design. A transformed
+value or unfamiliar format can escape detection. Redaction cannot prevent
+a command from using the worker's permissions or sending data over its network.
+
+Keep SQLite and report directories private. The store rejects a database
+parent path that resolves through symlinks or allows group or other writes.
+The database and existing journal files must be private regular files.
+Use mode `0700` for directories and `0600` for files. The Markdown export
+requires a private directory and refuses an existing destination.
+Record hashes help identify corruption. Anyone able to rewrite the database
+can also rewrite its hashes. Apply separate access, backup, encryption and
+retention controls to the records and any copies.
 
 ## Recovery
 
-If a credential is exposed, revoke it and inspect the affected systems.
-Do not paste the credential into an issue. Preserve approved incident records.
+Cancel an investigation that exceeds its approved scope. Check the host for
+remaining containers using the saved run ID.
 
-If worker cleanup fails, locate containers by the investigation's run ID
-and `incident.harness.run` Docker label. Verify ownership and remove only the
-affected worker.
+```sh
+docker ps -a --filter 'label=incident.harness.run=RUN_ID'
+```
+
+Replace `RUN_ID` before running the command. Verify ownership before removing
+any remaining container. Revoke temporary credentials and review the
+[stored events](operations.md#run-and-recovery). If a credential was exposed,
+revoke it immediately, inspect the affected systems and preserve approved
+incident records.

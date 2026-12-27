@@ -2,118 +2,81 @@
 
 **Smart models, thin harness.**
 
-A CLI that runs an LLM in a disposable Linux container for incident
-investigation. The model uses the terminal, gathers evidence, and writes
-a root cause analysis.
+Give a model an incident, a Linux terminal and a set of limits. It chooses
+commands, examines their output and writes a root cause analysis. The Go CLI
+runs on the host, calls the model through OpenRouter by default, and records
+the investigation in SQLite. Only the workstation runs in Docker.
 
-Run the harness on a dedicated Docker host with scoped credentials.
-See [Security](docs/security.md) and [Operations](docs/operations.md) for setup.
+## First investigation
 
-## Terminal-Bench results
-
-Two selected [Terminal-Bench 2.1](https://github.com/harbor-framework/terminal-bench-2-1/tree/12b7565679ce5006230b820666353673a133db93) tasks passed on December 25, 2026, using GLM 5.4 (`z-ai/glm-5.4`) via OpenRouter.
-
-| Task | Baseline tests | Final tests | Official reward | Elapsed |
-| --- | ---: | ---: | ---: | ---: |
-| `custom-memory-heap-crash` | 5/6 | 6/6 | 1/1 | 8m 20s |
-| `build-pmars` | 0/4 | 4/4 | 1/1 | 3m 01s |
-
-**Result: 2/2 tasks passed.** The original published container images were graded separately. The model investigated in the harness and made its own changes; the official grader was supplied only after the model exited.
-
-Tested harness commit: [`f265c64`](https://github.com/kmesiab/go-incident-harness/commit/f265c64c90ac2ff01e694c5e0b2181b8b2a1cef800de68b559be13044c9e64df). These are results for two selected tasks, not a full-suite score or a rerun of later revisions.
-
-## Quick start
-
-Requires Go 1.26.12+, Docker with a Linux daemon, and an approved Chat Completions
-endpoint. Use a sandboxed development host first.
+Use a dedicated Linux Docker host with Go 1.26.12 or later, Make and the Docker
+CLI. From the repository root, build the binary and the local worker image.
+For a fresh checkout, copy the example beside the original so that its relative
+paths resolve correctly.
 
 ```sh
-make build
-make worker-image
+make build worker-image
 cp harness.example.yaml harness.yaml
-# Edit harness.yaml and provision an OpenRouter API key in OPENROUTER_API_KEY.
 ./bin/incident validate --config harness.yaml
+```
+
+The [example](harness.example.yaml) explicitly selects **container root** and
+**automatic command execution**. For interactive review, set `sentinel: prompt`.
+For a nonroot worker with a read-only root filesystem, set `environment.user`
+to `incident` or omit the field. The example grants the worker no network,
+repositories or credentials. The host still needs network access to the model.
+
+Review [worker permissions](docs/security.md#worker-permissions) and set a
+provider spending limit. Supply `OPENROUTER_API_KEY` in the host environment.
+The next command uses paid inference. The example model ID
+`openai/gpt-4.1-mini` identifies a model served through OpenRouter.
+
+```sh
 ./bin/incident run --config harness.yaml --task 'List available tools and identify any access gaps'
 ```
 
-The model client defaults to OpenRouter at `https://openrouter.ai/api/v1/chat/completions`
-and reads `OPENROUTER_API_KEY` from the host. To override either default,
-set both `agent.endpoint` and `agent.api_key_env`. The example model ID
-`openai/gpt-4.1-mini` selects a model through OpenRouter.
-
-The worker starts with no repositories, credentials or network access.
-Configure a diagnostics network and scoped identities for remote access.
-Only repositories listed in YAML are checked out before the model runs.
-Otherwise the model clones what it needs using Git.
-
-- `sentinel: auto` runs commands as submitted; `prompt` asks for approval.
-- `environment.user: root` permits package installation inside the container;
-  `incident` (the default if omitted) runs as a nonroot user with a read-only root filesystem.
-  Its workspace and /tmp have finite tmpfs quotas (512/128 MiB by default);
-  operators can set `environment.workspace_scratch_mib` and
-  `environment.tmp_scratch_mib` for this mode only.
-- The operator sets the time, iteration and output limits. `limits.max_tokens`
-  is an optional cumulative token cutoff; zero disables it. Set payment limits
-  at the provider.
-- Multiple shell calls run in order. After five seconds, a running command
-  returns its process ID and job directory so the model can continue. The
-  harness records completed output before removing its capture directory,
-  then supplies the result and removal notice to the model.
-
-## Run storage
-
-The harness writes the run status, ordered events and final report to SQLite.
-The model uses the current conversation in RAM. It does not query previous runs.
-
-```yaml
-storage:
-  driver: sqlite
-  path: ./data/runs.db
-```
-
-In existing v1 configurations, rename `memory:` to `storage:` and **keep the
-same path** to retain access to prior runs. The old key remains supported.
-Specify only one of the two keys.
-
-Use the run ID printed by the CLI to retrieve the report or print the event log.
+The CLI prints `run_id` before provisioning the worker. Replace `RUN_ID` below
+with that value. The report is Markdown. Replay emits one JSON event per line.
 
 ```sh
 ./bin/incident report --config harness.yaml --run-id RUN_ID
 ./bin/incident replay --config harness.yaml --run-id RUN_ID
 ```
 
+The example stores runs in `./data/runs.db` and exports finalized reports to
+`./reports/<run-id>.md`. Each investigation starts with a new conversation.
+The model has no tool for querying the host's run database.
+
+## Operator guides
+
+| Task | Guide |
+| --- | --- |
+| Set the model, limits, worker image, repositories and credentials | [Configuration reference](docs/configuration.md) |
+| Supply an event, inspect a job or recover a report | [Operations](docs/operations.md) |
+| Review what the host, worker and provider can see | [Security](docs/security.md) |
+| Update an older prompt, provider or database setting | [Migration notes](docs/configuration.md#upgrading-a-v1-configuration) |
+
+## Verification
+
+The latest recorded [Terminal-Bench 2.1 evaluation](benchmarks/README.md)
+passed **2 of 2 selected tasks** with GLM 5.4 through OpenRouter on
+[`865c816`](https://github.com/kmesiab/go-incident-harness/commit/865c816db734be410899776a7847d4142e13870fd0296f27d1ff93e78f907228).
+The merged implementation includes later changes. Its [Docker integration
+test](tests/integration/cli_test.go) uses a scripted model endpoint. A live
+multi-source incident investigation remains an [open requirement](docs/design-contract.md#6-rfc-requirements).
+
 ## Development
 
-Read [the engineering instructions](AGENTS.md) and [design contract](docs/design-contract.md) before changing code.
-
-Existing configurations that reference the repository's old `AGENTS.md` runtime prompt must change `agent.instructions` to `./prompts/incident.md`. Custom instruction files are unchanged.
-
-```sh
-make test      # unit and local HTTP/SQLite tests
-make check     # all Go lines <= 3000, package boundaries, format, vet, race, build, example configs
-make verify    # check and real Docker integration
-make integration # requires live Docker; fails if Docker unavailable
-```
-
-Docker integration tests exercise the real worker, Git checkout, native
-package installation, shell commands and Playwright. The [Weird Earth
-comparison](benchmarks/weird-earth/README.md) has separate model launch configs.
-
-Build the optional enterprise image on Linux amd64:
+Read [AGENTS.md](AGENTS.md) and the [design contract](docs/design-contract.md)
+before making changes. The model receives [the runtime prompt](prompts/incident.md).
 
 ```sh
-make enterprise-inventory
-# Builds incident-worker:enterprise; set environment.image accordingly.
+make test         # Local tests, including HTTP and SQLite
+make check        # 3,000 Go line limit, imports, formatting, vet, race, build and YAML
+make verify       # All local checks plus real Docker integration
 ```
 
-Git is installed automatically if the selected image lacks it. Configure
-extra packages in `environment.packages` using the selected distribution's
-package names. Supported managers: APT, APK, DNF, microdnf, YUM, Zypper and
-Pacman. Other images must already contain Git and the required tools.
-
-The minimal image includes Git, GitHub CLI, AWS CLI, PostgreSQL client, Python,
-curl, jq and ripgrep. The enterprise target adds Azure CLI, Terraform and
-mongosh. The optional `make browser-image` target adds the upstream Playwright
-and MCP CLIs; select `incident-worker:browser` and list the tools in YAML.
-The Go harness does not orchestrate those tools. Pin the image digest for
-repeatable runs.
+The line limit counts all Go files, including tests, comments and blank lines.
+[CI](.github/workflows/ci.yml) runs the Go and Docker jobs separately.
+See [development checks](docs/operations.md#development) for image targets
+and network requirements.
