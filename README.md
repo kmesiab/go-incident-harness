@@ -57,11 +57,9 @@ The model has no tool for querying the host's run database.
 
 ## Verification
 
-With the revised [incident prompt](prompts/incident.md), GLM 5.4 passed
-the heap and pMARS tasks. Its `fix-git` runs stopped before completion.
-Ling 3.2 Flash passed `fix-git` with both prompts. The
-[Terminal-Bench 2.1 results](benchmarks/README.md) include failures and
-interrupted attempts. These tasks grade changes to files. The [Docker integration
+The [Terminal-Bench 2.1 comparison](benchmarks/README.md) found no score
+improvement in the two cases where both prompts completed the task.
+The harness keeps the [original incident prompt](prompts/incident.md). These tasks grade changes to files. The [Docker integration
 test](tests/integration/cli_test.go) uses a scripted model endpoint. A live
 multi-source incident investigation remains an [open requirement](docs/design-contract.md#6-rfc-requirements).
 
