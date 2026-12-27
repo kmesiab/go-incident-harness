@@ -57,10 +57,6 @@ type Limits struct {
 	MaxOutputBytes int `yaml:"max_output_bytes"`
 }
 type Credential struct{ Env map[string]string }
-type storage struct {
-	Driver string
-	Path   string
-}
 
 type Config struct {
 	StoragePath  string `yaml:"-"`
@@ -101,9 +97,11 @@ func read(path string) ([]byte, error) {
 func loadDocument[T any](path string, launch *T) (string, error) {
 	var doc struct {
 		Version int
-		Storage *storage
-		Memory  *storage
-		Launch  T `yaml:",inline"`
+		Storage struct {
+			Driver string
+			Path   string
+		}
+		Launch T `yaml:",inline"`
 	}
 	b, err := read(path)
 	if err != nil {
@@ -115,15 +113,11 @@ func loadDocument[T any](path string, launch *T) (string, error) {
 	if d.Decode(&doc) != nil || d.Decode(&trailing) != io.EOF {
 		return "", errors.New("invalid YAML configuration: expected one document matching schema")
 	}
-	if doc.Storage != nil && doc.Memory != nil {
-		return "", errors.New("configure only one of storage and memory")
-	}
-	db := cmp.Or(doc.Storage, doc.Memory)
-	if doc.Version != 1 || db == nil || db.Driver != contract.StorageDriverSQLite || db.Path == "" {
+	if doc.Version != 1 || doc.Storage.Driver != contract.StorageDriverSQLite || doc.Storage.Path == "" {
 		return "", errors.New("expected version 1 with SQLite storage and a database path")
 	}
 	*launch = doc.Launch
-	return filepath.Abs(resolve(path, db.Path))
+	return filepath.Abs(resolve(path, doc.Storage.Path))
 }
 
 func resolve(base, path string) string {

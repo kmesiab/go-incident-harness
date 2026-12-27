@@ -60,7 +60,7 @@ func buildRequest(model string, in contract.Input) (request, error) {
 	updates := in.JobUpdates
 	var assistant int
 	for i, e := range in.History {
-		if i == 0 || e.Batch == 0 || e.Batch != in.History[i-1].Batch {
+		if i == 0 || e.Batch != in.History[i-1].Batch {
 			assistant = len(messages)
 			messages = append(messages, message{Role: "assistant", Content: e.AssistantContent})
 		}
@@ -69,7 +69,7 @@ func buildRequest(model string, in contract.Input) (request, error) {
 		messages[assistant].ToolCalls = append(messages[assistant].ToolCalls, call)
 		messages = append(messages, message{Role: "tool", ToolCallID: e.ToolCallID, Content: content(e.Result)})
 		for len(updates) > 0 && updates[0].AfterExchange == i+1 {
-			if i+1 < len(in.History) && e.Batch != 0 && e.Batch == in.History[i+1].Batch {
+			if i+1 < len(in.History) && e.Batch == in.History[i+1].Batch {
 				return request{}, ErrInvalidRequest
 			}
 			e := updates[0].Event

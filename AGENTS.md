@@ -2,7 +2,8 @@
 # Engineering instructions
 
 Read [the design contract](docs/design-contract.md) before changing code.
-Use `prompts/incident.md` for incident investigations, not this file.
+Keep the [runtime prompt](prompts/incident.md) separate from these contributor
+instructions. The loader rejects this file as an investigation prompt.
 
 ## Before editing
 
@@ -27,6 +28,10 @@ Use `prompts/incident.md` for incident investigations, not this file.
   answer seeding, hidden time/token limits, or intermediate intervention.
 - Address each review comment in code or explain why it is not valid. Reply
   and resolve only when verified. Keep the PR description current.
+- Check [configuration](docs/configuration.md), [operations](docs/operations.md)
+  and [security](docs/security.md) against any changed behavior. Validate
+  examples with the CLI. Record live results in [benchmarks](benchmarks/README.md)
+  with their tested commit, task revision and grader evidence.
 - If a check fails, diagnose the observed failure; do not hide it, rename it,
   or charge for a run with a known precondition failure.
 

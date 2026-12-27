@@ -1,180 +1,180 @@
 # Operations
 
-## Setup
+Use the [quick start](../README.md#first-investigation) for a first run and
+the [configuration reference](configuration.md) for all v1 fields. Run the
+commands below from the repository root.
 
-- Install Go and Docker on a dedicated Linux host.
-- Build the worker image and pin its digest.
-- Set `agent.model` to an OpenRouter model ID and set `OPENROUTER_API_KEY`
-  on the host. Leave `agent.endpoint` and `agent.api_key_env` unset for OpenRouter.
-- When migrating a configuration that relied on the old OpenAI defaults,
-  set both fields explicitly to keep using that provider. A custom endpoint
-  requires its own explicit key variable, and a custom variable requires
-  an explicit endpoint.
-- Configure repositories, network and scoped credentials as required.
-- Restrict access to the report and SQLite directories.
-
-Run `incident validate --config harness.yaml` before a run. Validate the
-actual provider credentials and network access in staging. Configuration
-validation does not contact external services. The Chat Completions adapter
-rejects a provider response larger than 2 MiB without retrying it.
-
-## Credentials
-
-Map provider variable names to host environment variables. Do not put
-credential values in YAML.
-
-```yaml
-credentials:
-  aws:
-    env:
-      AWS_ACCESS_KEY_ID: INCIDENT_AWS_ACCESS_KEY_ID
-      AWS_SECRET_ACCESS_KEY: INCIDENT_AWS_SECRET_ACCESS_KEY
-      AWS_SESSION_TOKEN: INCIDENT_AWS_SESSION_TOKEN
-```
-
-Supported providers include AWS, Azure, GitHub, MongoDB, Twilio and PostgreSQL.
-See `internal/config/config.go` for accepted variable names. The harness
-does not obtain, renew or revoke these credentials.
-
-For GitHub HTTPS clones, the worker uses its GitHub CLI credential helper
-when a GitHub token is configured. Configure another approved authentication
-method for other private repositories. Do not embed credentials in Git URLs.
-
-## Worker configuration
-
-Git is installed automatically when absent from the chosen image. The image
-must provide `/bin/sh` and the configured runtime shell. Set
-`environment.shell: /bin/sh` for images without Bash.
-
-Specify additional package names in YAML:
-
-```yaml
-environment:
-  image: incident-worker:local
-  packages: [file]
-  tools: [file]
-```
-
-`packages` installs packages into a derived image before the run. Supported
-managers: APT, APK, DNF, microdnf, YUM, Zypper and Pacman. Pacman may upgrade
-base packages. A missing package or unsupported manager fails provisioning.
-The package build uses the daemon's build network and does not receive
-worker credentials or repository contents.
-
-`tools` probes executable availability; package and executable names need
-not match. Do not list Git just to make it available.
-
-The worker uses the resolved image ID. The Docker build cache may retain
-layers. Package versions may change between builds; pin an approved image
-digest to reproduce a run. Configure CPU, memory and disk limits at the Docker
-host.
-
-Only repositories listed in `repositories` are checked out automatically,
-at their configured revisions. The model uses Git for other repositories.
-Remote clones require a network configuration.
-
-## Sentinel and optional terminal tools
-
-`sentinel: auto` runs each command as submitted. `sentinel: prompt` asks
-before execution. The model installs packages with the native package manager
-when its user and network allow it.
-
-For browser investigations, explicitly build the optional browser workstation:
+## Validate and run
 
 ```sh
-make browser-image
+./bin/incident validate --config harness.yaml
 ```
+
+Validation parses the launch settings and reads the prompt. It works without
+a model key, Docker or a database. It cannot confirm that a model ID is
+available, the image exists, credentials work or a network reaches a service.
+Verify those dependencies separately before giving the worker access.
+
+Choose exactly one assignment per run. These examples are alternatives.
+Each can incur provider charges.
+
+```sh
+./bin/incident run --config harness.yaml --task 'Inspect available tools and report missing dependencies'
+```
+
+An event can be any valid JSON value. The CLI labels it as untrusted input.
+For the event command, first save this example as `event.json` in the current directory.
+
+```json
+{"service":"checkout","symptom":"latency increased after deployment","window":"last 30 minutes"}
+```
+
+```sh
+./bin/incident run --config harness.yaml --event ./event.json
+```
+
+Configuration, prompt and event files must each be regular files of at most
+1 MiB. Inline tasks must be nonblank and at most 1 MiB. All four subcommands
+default to `--config harness.yaml`. Use `./bin/incident run --help` to list run flags.
+
+## Worker images and packages
+
+| Build command | Set `environment.image` to | Contents |
+| --- | --- | --- |
+| `make worker-image` | `incident-worker:local` | Bash, Git, gh, AWS CLI, psql, SQLite, Python, curl, jq and ripgrep |
+| `make browser-image` | `incident-worker:browser` | Base tools plus Node, Playwright, playwright-mcp and Chromium |
+| `make enterprise-inventory` | `incident-worker:enterprise` | Base tools plus Azure CLI, Terraform and mongosh. Builds and checks the Linux amd64 image. |
+
+The browser and enterprise targets extend the base independently. To use the
+browser image, replace the whole `environment` block with the following.
+This example permits local browser work without outbound access.
 
 ```yaml
 environment:
   image: incident-worker:browser
+  user: incident
+  workspace: /workspace
+  shell: /bin/bash
+  network: none
   tools: [playwright, playwright-mcp]
 ```
 
-The image contains the locked upstream Playwright and Microsoft MCP executables
-and baked Chromium. Use their ordinary CLI help (`playwright --help` and
-`playwright-mcp --help`) from the terminal; the harness neither starts a browser
-server nor implements a browser protocol. The minimal and enterprise images do
-not require Node or Chromium. Keep any optional browser process inside the
-worker, use only its configured network, and retain Docker isolation controls.
+The model invokes these tools from the shell. The harness does not start a
+browser or an MCP session. Use an operator-managed network for remote access.
+
+The selected image must already exist on the daemon. Before launch, the
+harness resolves its ID and checks for Git in an isolated probe. Missing Git
+or configured packages trigger a derived image build. For example, adding
+`packages: [file]` installs the package and `tools: [file]` probes its executable.
+Supported managers are APT, APK, DNF, microdnf, YUM, Zypper and Pacman.
+Pacman may upgrade base packages. A failed installation stops provisioning.
+
+Builds use the daemon's build network, independently of the worker's runtime
+network. The harness supplies no worker credentials or repositories to the
+package build. Docker may retain build layers. For repeatable runs, preinstall
+the required tools and pin the resulting image by digest. Configure host CPU,
+memory and disk limits separately.
 
 ## Run and recovery
 
-`storage.path` points to the SQLite database. Relative paths resolve from
-the YAML file's directory. Both `report` and `replay` open it read-only.
-Replay prints recorded events in order without executing commands again.
+A run prints `run_id=<id>` once the first event commits, before provisioning.
+The final status line repeats the ID. A nonzero CLI exit can still
+leave a recoverable investigation. Save the ID even when the command fails.
 
-For an existing database at `./data/memory.db`, this is a complete recovery
-configuration when saved beside the original YAML file.
-
-```yaml
-version: 1
-storage: {driver: sqlite, path: ./data/memory.db}
-```
-
-Version 1 also accepts the legacy `memory` key. Use one key per configuration.
-No file rename or schema migration is needed. Changing the path to the new
-example's `./data/runs.db` would point the harness at a different database.
-
-The started event records the model, operator-instruction hash, configured
-limits, image and repository intents. Inventory records the resolved image
-ID and repository commits. Record the config and credential scope separately. Review the RCA against the recorded evidence before applying a fix
-through your normal change process.
+| Status | Interpretation |
+| --- | --- |
+| `running` | SQLite has a start record and no committed final result. An interrupted process may have left this status behind. |
+| `complete` | The model returned a report. Review its conclusions against the recorded evidence. |
+| `budget_exhausted` | An iteration or cumulative token limit stopped the investigation. |
+| `incomplete` | The investigation failed, timed out or was canceled, or cleanup failed. Inspect the recorded reason. |
 
 ```sh
 ./bin/incident report --config harness.yaml --run-id RUN_ID
 ./bin/incident replay --config harness.yaml --run-id RUN_ID
 ```
 
-Cancel the run if it exceeds its permissions or budget. Do not widen
-credentials to make an investigation succeed; start a new approved run.
-Verify worker cleanup and revoke temporary credentials after use.
+Replace `RUN_ID` with the printed value. Both commands open SQLite read-only.
+They need no model key, worker, prompt or provider access. `report` reads
+the committed result, including an incomplete or budget-exhausted report.
+`replay` verifies and prints the stored events in sequence as JSON Lines.
+It can read a run before finalization and never re-executes a command.
 
-Back up SQLite with its backup interface or stop writers before copying.
-A database file copied without its WAL may be incomplete. Test restoration.
-If a process is killed, use the run ID and Docker labels to identify
-and remove any remaining worker.
+To read a run, `report` and `replay` require only the version and database
+settings. Save this example as `recovery.yaml` beside `harness.yaml` and use
+`--config recovery.yaml`.
 
-## Development
-
-```sh
-make check
-make integration
-make enterprise-inventory
+```yaml
+version: 1
+storage: {driver: sqlite, path: ./data/runs.db}
 ```
 
-The integration suite runs real Docker containers, Git checkout, native
-package installation and Playwright. It does not run a live model.
+### What the database contains
+
+The [schema](../internal/store/schema.sql) stores status and the final result
+in `runs`. The `events` table records ordered JSON payloads for each run.
+The start event includes the task, model ID, hash of the role and instruction
+text, limits, configured image and repository requests. Inventory records the
+resolved image, successful checkout revisions, tools and access gaps.
+Subsequent events include commands, prompt decisions, results, job updates,
+protocol rejections and model reports as applicable.
+
+The store hashes each serialized event and the final result with SHA-256.
+Readers check the corresponding hashes and run IDs. Replay also checks
+sequence continuity and the event count. Preserve the approved configuration
+and credential scope separately. The database is an audit record. There is
+no automatic retrieval of earlier conversations or command to resume a run.
+
+### Troubleshooting
+
+| Symptom | Action |
+| --- | --- |
+| No run ID | Check the configuration, assignment, host variables and database path. Failures before the first commit may leave no run record. |
+| `cannot resolve approved worker image ID` | Check the daemon and run `docker image inspect incident-worker:local` for the example image. Build it if missing. |
+| Repository absent from inventory | Inspect access gaps, network reachability, credentials and the requested revision. |
+| `run is not finished` | Inspect `replay` and check whether the process is still running. A hard stop can leave only the committed events. |
+| Markdown export failed | Read the finalized report from SQLite. Check directory permissions and whether a file with that run ID already exists. Export never overwrites an existing file. |
+| Digest or ordering error | Preserve the database and compare it with a known good backup before relying on its contents. |
+
+Use the SQLite backup interface or stop writers before copying a database.
+Include any required journal files and test restoration. After a forced stop,
+check [worker cleanup](security.md#recovery).
 
 ## Asynchronous commands
 
-While a command is running, its job directory contains status information.
-A detached worker supervisor executes the requested shell as a foreground
-child so it retains normal SIGINT, SIGQUIT and SIGTERM dispositions.
-Signals apply to the issued process (or its process group when indicated);
-programs that install their own handlers may behave differently.
-The harness collects completed captures between model turns, records their
-redacted output and exit status in SQLite, then removes the capture directory.
-The model receives the final result and a removal notice. Failed removal is
-recorded and retried; unfinished jobs receive a final observation before worker
-cleanup. A definitive capture failure is reported as unavailable output as
-soon as its exit status is known; the failed capture stays with the worker
-until cleanup. The supervisor measures execution duration using the
-worker’s monotonic clock, from command start to exit, separately from
-observation and capture collection. Missing clock data is reported as unknown
-(zero), rather than substituting time spent collecting.
-Cancellation stops the Docker exec client; the run owner collects
-available captures with a fresh, bounded context before removing the worker.
-If output or exit status remains unknown, the record reports that explicitly.
-Foreground completed captures are removed only after the initial result is
-durable; already-recorded output is not published again as a job result.
-Each stream is bounded; running jobs still consume worker scratch. Background
-captures within an executing batch may occupy scratch until the next model
-turn. The nonroot workstation uses 512 MiB of workspace tmpfs and
-128 MiB of /tmp tmpfs by default. The operator can set
-`environment.workspace_scratch_mib` and `environment.tmp_scratch_mib`
-independently to positive whole MiB values representable as signed 64-bit
-byte counts. These remain finite tmpfs quotas, not unlimited scratch; select
-sizes compatible with the Docker host's memory and disk limits. Root mode
-uses the operator-managed container filesystem and rejects explicit scratch
-quota settings. The operator controls additional Docker host resource limits.
+One model response can request several commands. The engine submits them in
+order. Each starts a fresh shell in `/workspace`. Files persist in the worker
+across commands, while a shell's `cd` and variable assignments do not.
+A nonzero shell exit is evidence the model can inspect.
+
+After roughly five seconds of observation, a command may still be running.
+The initial result can include `running: true`, exit code `-1`, a PID and a
+job directory. A later command can start while that job continues. Process
+group signaling applies only when `process_group` is true. The supervisor
+measures execution with the worker's monotonic clock. Zero duration can mean
+that timing data was unavailable.
+
+The engine checks pending jobs between turns and before cleanup. A later
+`job_result` supplements the initial result and preserves the last observation
+error if a retry succeeded. The harness records completed output before
+releasing the capture. A failed release is recorded and can be retried.
+Foreground results already recorded are not repeated as job results.
+
+When a worker stream exceeds its capture limit, the engine withholds partial
+output before redaction. Request a narrower result. A failed capture stays
+with the worker until cleanup. If a job is unfinished at the last observation,
+its final output or exit code can remain unknown. Cancellation stops the Docker
+client and starts a separately timed cleanup attempt.
+
+## Development
+
+`make check` runs locally without Docker. `make integration` builds the CLI,
+minimal image and browser image, then runs [TestWorkstation](../tests/integration/cli_test.go).
+It needs a Linux Docker daemon and network access for builds and GitHub.
+The test uses a scripted HTTP provider, a real worker, a pinned checkout,
+native package installation, Playwright, background commands, report retrieval,
+replay and a container cleanup check. `make verify` runs both sets of checks.
+
+[CI](../.github/workflows/ci.yml) also verifies Go modules, runs
+`make vuln-check inventory` and collects coverage. The [enterprise image
+workflow](../.github/workflows/enterprise-image.yml) runs separately on
+selected changes to main or manual dispatch.
