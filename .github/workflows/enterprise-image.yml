@@ -1,0 +1,28 @@
+name: Enterprise image
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - Makefile
+      - 'worker/playwright/**'
+      - .github/workflows/enterprise-image.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  enterprise-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact event commit
+        shell: bash
+        run: |
+          # git clone negotiates the remote object format (including SHA-256).
+          git clone --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          git fetch --no-tags origin "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - run: docker info
+      - run: make enterprise-inventory

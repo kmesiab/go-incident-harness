@@ -1,0 +1,15 @@
+/bin/
+/data/
+/reports/
+/harness.yaml
+*.db
+*.db-shm
+*.db-wal
+__pycache__/
+
+/coverage.out
+
+# Local browser-worker dependency caches
+.npm-cache/
+worker/playwright/node_modules/
+worker/playwright/browsers/

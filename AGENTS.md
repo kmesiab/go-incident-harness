@@ -1,0 +1,45 @@
+<!-- incident-harness-contributor-instructions -->
+# Engineering instructions
+
+Read [the design contract](docs/design-contract.md) before changing code.
+Use `prompts/incident.md` for incident investigations, not this file.
+
+## Before editing
+
+- Identify the user requirement, owning component, and existing behavior.
+- Write a concrete change plan naming the files, dependencies, and acceptance
+  evidence. Split independent work by component; give each agent the contract.
+- Keep the harness thin. Do not add a framework, abstraction, command grammar,
+  classifier, or policy unless a requirement and demonstrated gap justify it.
+- Preserve existing interfaces and YAML unless the user approves a change.
+  Keep credentials outside Git, output, and model input.
+
+## Before declaring completion
+
+- Review the actual implementation against the contract, not the test count.
+  Check component ownership and dependencies.
+- Every test must demonstrate a specific behavior or invariant of production
+  code. Do not test a fixture against itself, weaken assertions to get green,
+  or call mock results live evidence. Delete tests with no unique useful check.
+- Run applicable checks and real Docker integration. Record exact revision,
+  commands, outcome, unresolved limits, and cost. Never claim an unrun test.
+- For benchmark work follow the benchmark protocol in the contract, no hints,
+  answer seeding, hidden time/token limits, or intermediate intervention.
+- Address each review comment in code or explain why it is not valid. Reply
+  and resolve only when verified. Keep the PR description current.
+- If a check fails, diagnose the observed failure; do not hide it, rename it,
+  or charge for a run with a known precondition failure.
+
+## Repeat until the change fits
+
+1. Name the user-visible behavior and the smallest component that can own it.
+   Ask what could be deleted if the existing CLI, shell or database did its job.
+2. Test the real boundary, including failure and cancellation where relevant.
+   Run `make check`. Every Go line counts toward 3,000, including tests.
+3. Review the whole diff from the PR base. Trace task → model → command →
+   evidence → cleanup. Reject a second owner, provider-specific orchestration,
+   hidden policy, unexplained indirection or a regression traded for line count.
+   Record what was removed and which behavior checks remain.
+4. If either review fails, simplify the failing path and repeat both reviews.
+   Run `make verify` on a Docker host and check CI for the published revision.
+   Treat unverified behavior as open. Do not infer live performance from CI.
