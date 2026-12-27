@@ -1,49 +1,24 @@
-name: Terminal-Bench 2.1 baseline
+name: Terminal-Bench 2.1 launch checks
 on:
   push:
     branches: [benchmark/865c816]
 permissions: {}
 jobs:
-  baseline:
+  launch:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
-    strategy:
-      fail-fast: false
-      matrix:
-        task: [custom-memory-heap-crash, build-pmars]
+    timeout-minutes: 10
     env:
-      TASK: ${{ matrix.task }}
-      SOURCE: 12b7565679ce5006230b820666353673a133db93
+      HARNESS: 865c816db734be410899776a7847d4142e13870fd0296f27d1ff93e78f907228
     steps:
-      - name: Fetch pinned official task
+      - name: Verify exact harness source
         run: |
-          git init -q
-          git fetch --depth=1 https://github.com/harbor-framework/terminal-bench-2-1.git "$SOURCE"
-          test "$(git rev-parse FETCH_HEAD)" = "$SOURCE"
-          git checkout FETCH_HEAD -- "tasks/$TASK"
-          cd "tasks/$TASK"
-          sha256sum instruction.md task.toml tests/*
-          image=$(python3 -c 'import tomllib; print(tomllib.load(open("task.toml","rb"))["environment"]["docker_image"])')
-          test "$image" = "alexgshaw/$TASK:20251031"
-          docker pull "$image"
-          pinned=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")
-          echo "$pinned"
-          echo "PINNED=$pinned" >> "$GITHUB_ENV"
-      - name: Run official verifier on unmodified image
+          git clone --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          git checkout --detach "$HARNESS"
+          test "$(git rev-parse HEAD)" = "$HARNESS"
+          sha256sum prompts/incident.md
+          docker version --format '{{.Server.Version}}'
+      - name: Check model configuration before inference
+        env:
+          CONFIGURED: ${{ secrets.OPENROUTER_API_KEY != '' }}
         run: |
-          cd "tasks/$TASK"
-          docker create --name baseline --cpus 1 --memory 2048m --entrypoint /bin/bash "$PINNED" /tests/test.sh
-          trap 'docker rm -fv baseline' EXIT
-          docker cp tests baseline:/tests
-          mkdir -p logs/verifier
-          docker cp logs baseline:/logs
-          docker start -a baseline
-          docker cp baseline:/logs/verifier/. logs/
-          python3 - <<'PY'
-          import json, os, pathlib
-          data = json.load(open("logs/ctrf.json"))["results"]["summary"]
-          reward = pathlib.Path("logs/reward.txt").read_text().strip()
-          print("Baseline", os.environ["TASK"], data, "reward", reward)
-          assert data["tests"] == {"custom-memory-heap-crash":6, "build-pmars":4}[os.environ["TASK"]]
-          assert data["passed"] + data["failed"] == data["tests"] and reward in ("0","1")
-          PY
+          test "$CONFIGURED" = true || { echo "::error::OpenRouter is not configured for this job. No inference requested."; exit 1; }
