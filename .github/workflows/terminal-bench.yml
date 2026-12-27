@@ -1,27 +1,283 @@
-name: Terminal-Bench 2.1 model availability
+name: Terminal-Bench 2.1 on 865c816
 on:
   push:
     branches: [benchmark/865c816]
 permissions: {}
 jobs:
-  availability:
+  evaluate:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - task: custom-memory-heap-crash
+            digest: 1895d7d6240d5fb2ec774d6bfdd1057d170f8d199c15c582e4585d3c63802557
+            timeout: 30m
+            budget: "2.30"
+          - task: build-pmars
+            digest: 57a82706f7491e0b2d1ff7e927e97ae5339892dd09c47ac43290b4ba1f5abc6f
+            timeout: 15m
+            budget: "1.70"
+    env:
+      TASK: ${{ matrix.task }}
+      DIGEST: ${{ matrix.digest }}
+      BUDGET: ${{ matrix.budget }}
+      DURATION: ${{ matrix.timeout }}
+      HARNESS: 865c816db734be410899776a7847d4142e13870fd0296f27d1ff93e78f907228
+      SOURCE: 12b7565679ce5006230b820666353673a133db93
     steps:
-      - name: Confirm model, pricing and credit availability without inference
+      - name: Checkout unmodified harness
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          git clone --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          git checkout --detach "$HARNESS"
+          test "$(git rev-parse HEAD)" = "$HARNESS"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Prepare pinned image, task and CLI
+        run: |
+          set -eo pipefail
+          mkdir results shim upstream
+          git -C upstream init -q
+          git -C upstream fetch --depth=1 https://github.com/harbor-framework/terminal-bench-2-1.git "$SOURCE"
+          test "$(git -C upstream rev-parse FETCH_HEAD)" = "$SOURCE"
+          git -C upstream show "FETCH_HEAD:tasks/$TASK/instruction.md" > results/instruction.md
+          cp prompts/incident.md results/
+          sha256sum results/*.md
+          image="alexgshaw/$TASK@sha256:$DIGEST"
+          docker pull "$image" > pull.log & pull=$!
+          make build
+          wait "$pull"
+          docker image inspect "$image" --format '{{.Id}} {{.Config.WorkingDir}}'
+          docker network create incident-diagnostics
+          docker run --rm --network none --entrypoint /bin/bash "$image" -c 'test -d /app && command -v bash && (command -v git || command -v apt-get)'
+          cat >results/run.yaml <<YAML
+          version: 1
+          sentinel: auto
+          agent:
+            role: Senior DevOps Engineer
+            model: z-ai/glm-5.4
+            instructions: incident.md
+            endpoint: http://127.0.0.1:18372/chat/completions
+            allow_loopback_http: true
+            api_key_env: LOCAL_AUTH
+          environment:
+            image: $image
+            user: root
+            workspace: /workspace
+            shell: /bin/bash
+            network: incident-diagnostics
+            tools: []
+            packages: []
+          repositories: []
+          credentials: {}
+          permissions: {mode: read-only}
+          limits: {timeout: $DURATION, max_iterations: 1000, max_tokens: 0, max_output_bytes: 1048576}
+          memory: {driver: sqlite, path: ./data/memory.db}
+          output: {format: markdown, directory: ./reports}
+          YAML
+          bin/incident validate --config results/run.yaml
+          docker_path=$(command -v docker)
+          echo "DOCKER_BIN=$docker_path" >> "$GITHUB_ENV"
+          cat >shim/docker <<'SH'
+          #!/bin/bash
+          set -eu
+          if [[ "$1" == rm && "${!#}" == incident-* && "${!#}" != incident-probe-* ]]; then
+            "$DOCKER_BIN" commit --change 'WORKDIR /app' "${!#}" terminal-bench:result >snapshot.id || true
+          fi
+          exec "$DOCKER_BIN" "$@"
+          SH
+          chmod +x shim/docker
+          cat >budget.py <<'PY'
+          import json, os, sys, urllib.request, urllib.error
+          from decimal import Decimal
+          from pathlib import Path
+          from http.server import HTTPServer,BaseHTTPRequestHandler
+
+          budget = Decimal(os.environ['BUDGET'])
+          spent = Decimal(0)
+          auth = 'Bearer ' + os.environ.pop('OPENROUTER_API_KEY')
+          local = 'Bearer ' + os.environ.pop('LOCAL_AUTH')
+          model = 'z-ai/glm-5.4'
+          root = 'https://openrouter.ai/api/v1/'
+          def call(path, body=None):
+              req=urllib.request.Request(root+path,body,{'Content-Type':'application/json','Authorization':auth})
+              with urllib.request.urlopen(req, timeout=300) as r:
+                  return r.read()
+
+          providers = json.loads(call('models/'+model+'/endpoints'))['data']['endpoints']
+          def route(size):
+              candidates = []
+              for p in providers:
+                  price = p['pricing']
+                  if 'tools' not in p.get('supported_parameters',[]) or not p.get('tag'):
+                      continue
+                  context = int(p['context_length'])
+                  completion = int(p.get('max_completion_tokens') or context)
+                  if completion > 131072 or context > 1048576:
+                      continue
+                  if any(Decimal(price.get(k) or 0)>Decimal('0.0000014') for k in ['prompt','input_cache_read','input_cache_write']):
+                      continue
+                  if Decimal(price['completion']) > Decimal('0.0000045') or Decimal(price.get('request') or 0)>0:
+                      continue
+                  # Conservative input allowance in bytes plus template overhead.
+                  reserve = Decimal('0.0000014') * min(context, size) + Decimal('0.0000045') * completion + Decimal('0.03')
+                  if spent+reserve <= budget:
+                      candidates.append(p['tag'])
+              return dict(only=candidates, max_price=dict(prompt=1.4,completion=4.5,request=0))
+          print('Eligible routes',route(50000)['only'],flush=True)
+          assert route(50000)['only']
+          class Meter(BaseHTTPRequestHandler):
+              def log_message(self,*args): pass
+              def do_POST(self):
+                  global spent
+                  if self.headers.get('Authorization') != local or self.path != '/chat/completions':
+                      return self.send_error(403)
+                  raw=self.rfile.read(int(self.headers['Content-Length']))
+                  req=json.loads(raw)
+                  if req['model']!=model: return self.send_error(400)
+                  req['provider']=route(len(raw)+65536+256*len(req['messages']))
+                  if not req['provider']['only']:
+                      print('Insufficient remaining budget to reserve another full response.',flush=True)
+                      return self.send_error(402)
+                  try:
+                      result=call('chat/completions', json.dumps(req,ensure_ascii=False).encode())
+                      data=json.loads(result,parse_float=Decimal)
+                      usage=data['usage']
+                      cost=Decimal(usage['cost'])
+                      if not cost.is_finite() or cost<0: raise ValueError()
+                      spent+=cost
+                      with open('results/usage.jsonl','a') as f:
+                          print(json.dumps(dict(model=data['model'],provider=data.get('provider'),tokens=usage['total_tokens'],cost=str(cost),total=str(spent))),file=f)
+                      if spent>budget: raise ValueError()
+                  except Exception as e:
+                      print('Stopping on unknown charge or upstream failure',type(e).__name__,getattr(e,'code',None),flush=True)
+                      spent=budget
+                      return self.send_error(502)
+                  self.send_response(200)
+                  self.send_header('Content-Type','application/json')
+                  self.send_header('Content-Length',str(len(result)))
+                  self.end_headers()
+                  self.wfile.write(result)
+          server=HTTPServer(('127.0.0.1',18372),Meter)
+          Path('ready').touch()
+          server.serve_forever()
+          PY
+          python3 -m py_compile budget.py
+      - name: Run GLM 5.4 without access to verifier
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
+          set -eu
+          export LOCAL_AUTH=$(openssl rand -hex 32)
+          python3 budget.py & guard=$!
+          unset OPENROUTER_API_KEY
+          trap 'kill "$guard" || true' EXIT
+          for i in {1..90}; do
+            test -f ready && break
+            kill -0 "$guard" || exit 1
+            sleep 1
+          done
+          test -f ready
           python3 - <<'PY'
-          import os, urllib.request, json
-          def get(path):
-              url='https://openrouter.ai/api/v1/'+path
-              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['OPENROUTER_API_KEY']})
-              return json.load(urllib.request.urlopen(req,timeout=30))['data']
-          remaining=get('key')['limit_remaining']
-          print('Budget available', 'at least requested amount' if remaining is None or remaining>=4 else 'under requested limit')
-          m=get('models/z-ai/glm-5.4/endpoints')
-          print('Context', m.get('context_length'), list(m))
-          for p in m['endpoints']:
-              print('Provider',p.get('provider_name'),p.get('tag'),p.get('provider_slug'),p.get('status'), 'tools' in p.get('supported_parameters',[]),p.get('context_length'),p.get('max_completion_tokens'),p.get('pricing',{}).get('prompt'),p.get('pricing',{}).get('completion'))
+          import os,pathlib,time,subprocess,json
+          task=pathlib.Path('results/instruction.md').read_text()
+          start=time.monotonic()
+          cmd=['bin/incident','run','--config','results/run.yaml','--task',task]
+          with open('results/cli.log','w') as log:
+              run=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT,env=dict(os.environ,PATH=os.getcwd()+'/shim:'+os.environ['PATH']))
+          duration=time.monotonic()-start
+          print('CLI exit',run.returncode,'elapsed',round(duration,2))
+          pathlib.Path('results/run.json').write_text(json.dumps(dict(elapsed=duration,exit=run.returncode,harness=os.environ['HARNESS'],source=os.environ['SOURCE'],image=os.environ['DIGEST'])))
           PY
+      - name: Collect redacted run records
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os, json, pathlib, sqlite3, subprocess, collections
+          root=pathlib.Path('results')
+          if (root/'usage.jsonl').exists():
+              usage=[json.loads(row) for row in (root/'usage.jsonl').read_text().splitlines()]
+              print('Inference',len(usage),'responses',sum(u['tokens'] for u in usage),'tokens','cost',usage[-1]['total'],'models',set(u['model'] for u in usage))
+          if (root/'data/memory.db').exists():
+              db=sqlite3.connect('file:results/data/memory.db?mode=ro',uri=True)
+              runid,status,result=db.execute('SELECT id,status,result_json FROM runs').fetchone()
+              print('Harness',runid,status)
+              with open(root/'events.jsonl','wb') as out:
+                  subprocess.run(['bin/incident','replay','--config','results/run.yaml','--run-id',runid],stdout=out,check=True)
+              print('Recorded',collections.Counter(e[0] for e in db.execute('SELECT kind FROM events')))
+              if result:
+                  (root/'result.json').write_bytes(bytes(result))
+                  report=json.loads(result)['report']
+                  if status!='complete':
+                      print('Failure category',next((s for s in ('model endpoint rejected request','configured extra packages','mandatory Git baseline','model request failed','context deadline exceeded','model response exceeds','worker image','worker cleanup','docker run failed','token limit','iteration limit','network is unavailable','model provider') if s in report),'other'))
+          PY
+      - name: Apply official verifier after CLI exit
+        if: always()
+        run: |
+          test -s snapshot.id
+          mkdir -p logs/verifier
+          git -C upstream checkout "$SOURCE" -- "tasks/$TASK/tests"
+          docker create --name graded --cpus 1 --memory 2048m --workdir /app --entrypoint /bin/bash "$(cat snapshot.id)" /tests/test.sh
+          trap 'docker rm -fv graded' EXIT
+          docker cp "upstream/tasks/$TASK/tests" graded:/tests
+          docker cp logs graded:/logs
+          timeout 1400 docker start -a graded > results/grader.log 2>&1
+          docker cp graded:/logs/verifier/. results/
+          python3 - <<'PY'
+          import json, os, pathlib
+          root=pathlib.Path('results')
+          data=json.loads((root/'ctrf.json').read_text())['results']['summary']
+          reward=(root/'reward.txt').read_text().strip()
+          print('Official',os.environ['TASK'],data,'reward',reward)
+          assert data['tests']=={'custom-memory-heap-crash':6,'build-pmars':4}[os.environ['TASK']]
+          assert data['passed']+data['failed']==data['tests'] and reward in ('0','1')
+          PY
+      - name: Seal transcript and verify cleanup
+        if: always()
+        run: |
+          set -eo pipefail
+          cat >receiver.pem <<'PEM'
+          -----BEGIN CERTIFICATE-----
+          MIIEFzCCAn+gAwIBAgIUZjShev9eCN/7MfMwUlBbn+BZxgcwDQYJKoZIhvcNAQEL
+          BQAwGzEZMBcGA1UEAwwQYmVuY2htYXJrLW91dHB1dDAeFw0yNjEyMjcwNjU0MDVa
+          Fw0yNjEyMzEwNjU0MDVaMBsxGTAXBgNVBAMMEGJlbmNobWFyay1vdXRwdXQwggGi
+          MA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQCVV9wcEkNUERopNnVu9mdQXxHp
+          Np+YHqbjpsXLymSzFHw2RCz4pA0mOmiKxk/CTbvPQr+t5CNKj3PlmE/ypLwd0fPv
+          AF1dlZRKCEPp7MLzkdS5i9Qe+dO94tRJHUIKV9CblHqW41vtceEHeKLY2yhkH7qt
+          hnb83i6KCbusooD+jyfeMpQDARyPkVXFTAQIZat61WYXTtyd1yeEYksYTEcNQiD1
+          j/9bEiSifQFFRP8GdRRBb7a3DXqID3ocSYBLVvXS3IF+2rj8FxvoexoMQS1vjhYO
+          ne/UKclUcobjP7398P2uV6qGSFtfoCII+uIq21ejLYZ9dvp3EU5xhPt4wvuT4s9Y
+          tUK5Gb5ldONB2tcRqvjWpkPAk6vR8BWtKC8RtyvRNqXgK8v9TL38+N3McqssuYS/
+          4Vxxpdm1OBtBbP4GLSGtdnrxHbMQrUTqs/ffFh8EOpAYoJzvvUx2xSQn3qkLbZnb
+          X1sZO4zpUf/u8hl0Ajr1IVa0SZVCdFqZiBu7t58CAwEAAaNTMFEwHQYDVR0OBBYE
+          FKiwwu+o6gY2dp1vp7ByXIgq2NARMB8GA1UdIwQYMBaAFKiwwu+o6gY2dp1vp7By
+          XIgq2NARMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAEfkE3z5
+          r7MYo+E4py1TxdQ9SoNBWZrnIQXe/+SaqbdGO1z8F9SMcQDr6+vDRyWd0XatTa32
+          hHu5qhipveN3Byv22ebLPel5yRY5vdKlTvI2yytUtfcZfl1jT7bLaVqcyKnZq9/z
+          XWlTluIWU6hyP7pPv42U7Ya5HMUMvCKN6ZVWdnZjKI1axdTPYIGc/0ln9L6nXD4O
+          EFrJkMgqMvv7qRsFbRpFu0Vq8UQorlHtLWiSq4BfjnlaaunZrVoUqiN/uUMgIH1s
+          UO09jY3+wo1f00QvTBxC6xrtjV0s5Yt46+zqMW8d0tIrsHMwBxw1ImZdjZP43yG+
+          uv85CGoAUAqzZoXCJsG30l4ohbUYS8P5n9Wohp1ZwEBD5pOGZ2e3uXhoqYTcnE6Q
+          jFOttXwdX76+XFAZTuiKDyq60HWgCIxhNT94Jks6Ma5CTJNF/VZyRLhLR1aLVKt1
+          tSU8zUdAJnjVCqPlQBH/pPgrNEAllBfO5WkERcefqCTNU3xEVxTCHp/GQg==
+          -----END CERTIFICATE-----
+          PEM
+          tar -czf - --exclude=results/data results | openssl cms -encrypt -binary -aes-256-cbc -outform DER -out record.cms receiver.pem
+          sha256sum record.cms
+          base64 -w 2048 record.cms | sed "s/^/Sealed: /"
+          test -z "$(docker ps -aq --filter label=incident.harness.worker=true)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: sealed-${{ matrix.task }}
+          path: record.cms
+          retention-days: 2
+          if-no-files-found: error
+      - name: Check harness completion and reward
+        run: |
+          test "$(cat results/reward.txt)" = 1
+          python3 -c "import json; assert json.load(open('results/run.json'))['exit']==0 and json.load(open('results/result.json'))['status']=='complete'"
