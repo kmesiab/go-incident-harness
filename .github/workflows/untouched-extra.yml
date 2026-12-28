@@ -1,0 +1,95 @@
+name: Verify Terminal-Bench 2.1 untouched images
+on:
+  push:
+    branches: [benchmark/v4-log-df9fc983]
+    paths: [.github/workflows/untouched-extra.yml]
+permissions: {}
+jobs:
+  grade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        tasks:
+          - 'gpt2-codegolf mteb-leaderboard'
+          - 'torch-pipeline-parallelism pypi-server'
+          - 'torch-tensor-parallelism qemu-startup'
+          - 'mcmc-sampling-stan mteb-retrieve'
+          - 'rstan-to-pystan sam-cell-seg'
+    steps:
+      - name: Grade fresh task images with pinned official verifiers
+        env:
+          SOURCE: 12b7565679ce5006230b820666353673a133db93
+          TASKS: ${{ matrix.tasks }}
+        run: |
+          git init -q upstream
+          git -C upstream fetch --depth=1 https://github.com/harbor-framework/terminal-bench-2-1.git "$SOURCE"
+          test "$(git -C upstream rev-parse FETCH_HEAD)" = "$SOURCE"
+          git -C upstream checkout "$SOURCE" -- tasks
+          python3 -u - $TASKS <<'PY'
+          import os, json, time, secrets, subprocess as sp, sqlite3, threading, tomllib, shutil, sys
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from decimal import Decimal as D
+          from pathlib import Path
+          from concurrent.futures import ThreadPoolExecutor
+          import urllib.request as ur
+          from urllib.error import HTTPError
+          root=Path.cwd()
+          record=root/'records'
+          record.mkdir()
+          os.umask(0o077)
+          docker=shutil.which('docker')
+          def run(*cmd,cwd=None,timeout=600,env=None,check=True):
+              return sp.run(cmd,stdout=sp.PIPE,stderr=sp.STDOUT,cwd=cwd,env=env,timeout=timeout,check=check)
+          def dk(*cmd,**kw):
+              return run(docker,*cmd,**kw).stdout.decode().strip()
+          def grade(d,img,wd,label,t):
+              container='grade-'+d.name+'-'+label
+              folder=d/label
+              (folder/'verifier').mkdir(parents=True)
+              e=t['environment']
+              try:
+                  dk('create','--name',container,'--cpus',str(e['cpus']),'--memory',str(e['memory_mb'])+'m','-w',wd,'--entrypoint','/bin/bash',img,'/tests/test.sh')
+                  dk('cp',str(root/'upstream/tasks'/d.name/'tests'),container+':/tests')
+                  dk('cp',str(folder),container+':/logs')
+                  data=run(docker,'start','-a',container,check=False,timeout=t['verifier']['timeout_sec'])
+                  (folder/'grader.log').write_bytes(data.stdout)
+                  dk('cp',container+':/logs/verifier/.',str(folder/'verifier'))
+                  checks=json.loads((folder/'verifier/ctrf.json').read_text())['results']['summary']
+                  value=float((folder/'verifier/reward.txt').read_text())
+                  assert checks['tests']>0 and checks['passed']+checks['failed']==checks['tests'] and value in (0,1)
+                  print('GRADE',d.name,label,checks['passed'],checks['tests'],value)
+                  return value
+              finally:
+                  dk('rm','-fv',container,check=False)
+          def task(name):
+              d=record/name
+              d.mkdir()
+              src=root/'upstream/tasks'/name
+              net='tb-'+name
+              phase='prepare'
+              image=None
+              try:
+                  t=tomllib.loads((src/'task.toml').read_text())
+                  e=t['environment']
+                  tag=e['docker_image']
+                  assert tag.startswith('alexgshaw/') and e['cpus']<=4 and e['memory_mb']<=8192
+                  print('BEGIN',name,t['metadata']['difficulty'])
+                  dk('pull',tag,timeout=300)
+                  meta=json.loads(dk('image','inspect',tag))[0]
+                  image=meta['RepoDigests'][0]
+                  wd=meta['Config']['WorkingDir'] or '/app'
+                  print('IMAGE',name,image,wd)
+                  assert not meta['Config'].get('Volumes') and wd!='/'
+                  dk('run','--rm','--network','none','--entrypoint','/bin/bash',image,'-c','true')
+                  phase='baseline'
+                  grade(d,image,wd,'base',t)
+              except Exception as ex:
+                  print('ERROR',name,phase,type(ex).__name__)
+                  if isinstance(ex,sp.CalledProcessError):print(ex.stdout[-220:])
+              finally:
+                  if image: dk('image','rm',tag,check=False)
+          with ThreadPoolExecutor(max_workers=1) as pool:
+              list(pool.map(task,sys.argv[1:]))
+          PY
