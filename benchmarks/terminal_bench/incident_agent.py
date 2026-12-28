@@ -25,6 +25,8 @@ AGENT_TIMEOUT_SEC = 28800
 # Harness requires max_iterations >= 1. This value is high enough that the
 # official 28800-second timeout ends the run first.
 MAX_ITERATIONS = 100000
+MIN_FREE_INODES = 100_000
+MIN_FREE_BYTES = 5 * 1024**3
 
 
 class IncidentHarnessAgent(BaseAgent):
@@ -51,6 +53,7 @@ class IncidentHarnessAgent(BaseAgent):
         if not prompt.is_file():
             raise RuntimeError(f"harness prompt missing: {prompt}")
 
+        _verify_host_storage()
         container = await _main_container(environment.session_id)
         public_network = _expects_public_network(environment)
         if public_network:
@@ -233,4 +236,20 @@ async def _verify_container_network(container: str) -> None:
         detail = (err.decode() or out.decode()).strip()
         raise RuntimeError(
             f"container network preflight failed for {container}: cannot reach pypi.org:443 ({detail})"
+        )
+
+
+def _verify_host_storage() -> None:
+    """Fail fast if the host filesystem backing Docker is low on inodes or bytes."""
+    target = Path("/var/lib/docker") if Path("/var/lib/docker").exists() else Path("/")
+    st = os.statvfs(target)
+    free_inodes = st.f_favail
+    free_bytes = st.f_bavail * st.f_frsize
+    if free_inodes < MIN_FREE_INODES:
+        raise RuntimeError(
+            f"host storage preflight failed on {target}: {free_inodes} free inodes (< {MIN_FREE_INODES})"
+        )
+    if free_bytes < MIN_FREE_BYTES:
+        raise RuntimeError(
+            f"host storage preflight failed on {target}: {free_bytes // (1024**3)} GiB free (< {MIN_FREE_BYTES // (1024**3)} GiB)"
         )
