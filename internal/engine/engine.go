@@ -73,7 +73,7 @@ func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, er
 	var id [16]byte
 	rand.Read(id[:])
 	w.RunID = fmt.Sprintf("%x", id)
-	r.out = c.RunResult{RunID: w.RunID, Status: c.StatusIncomplete, StartedAt: time.Now().UTC()}
+	r.out = c.RunResult{RunID: w.RunID, Status: c.StatusIncomplete, Cost: "0", StartedAt: time.Now().UTC()}
 	r.input = c.Input{RequireUsage: s.MaxTokens > 0, Task: r.text(s.Task), Instructions: r.text(s.Instructions)}
 	if err := r.emit(ctx, &c.Event{Kind: c.EventStarted, Task: r.input.Task, Metadata: r.metadata(s.Metadata)}); err != nil {
 		if r.uncertain {
@@ -179,7 +179,9 @@ func (r *run) investigate(ctx context.Context, w c.WorkerSpec) (err error) {
 		d, modelErr := r.Model.Decide(ctx, r.input)
 		r.out.Iterations++
 		r.out.Unmetered += d.Unmetered
+		r.out.Uncosted += d.Uncosted
 		r.out.Tokens += min(max(d.Tokens, 0), math.MaxInt-r.out.Tokens)
+		r.out.Cost = c.AddUSD(r.out.Cost, d.Cost)
 		r.input.Feedback = ""
 		switch {
 		case limit > 0 && d.Tokens > remaining:
@@ -197,10 +199,10 @@ func (r *run) investigate(ctx context.Context, w c.WorkerSpec) (err error) {
 				msg = modelErr.Error() + "\nRejected response detail (redacted): " + d.Diagnostic
 			}
 			msg, _ = bounded(r.text(msg), maxDiagnosticBytes)
-			err = r.emit(ctx, &c.Event{Kind: c.EventProtocolRejected, Tokens: d.Tokens, Message: msg})
+			err = r.emit(ctx, &c.Event{Kind: c.EventProtocolRejected, Tokens: d.Tokens, Cost: d.Cost, Message: msg})
 		case d.Report != "":
 			report := r.text(d.Report)
-			if err = r.emit(ctx, &c.Event{Kind: c.EventReport, Message: report, Tokens: d.Tokens}); err != nil {
+			if err = r.emit(ctx, &c.Event{Kind: c.EventReport, Message: report, Tokens: d.Tokens, Cost: d.Cost}); err != nil {
 				return err
 			}
 			r.out.Status, r.out.Report = c.StatusComplete, report
@@ -236,11 +238,11 @@ func (r *run) batch(ctx context.Context, d c.Decision, workspace string) error {
 			return errors.New("model command contains a host-only secret")
 		}
 		display := c.Command{Shell: r.text(cmd.Shell), CWD: r.text(cmd.CWD)}
-		intent := c.Event{Kind: c.EventCommand, Command: &display, Tokens: d.Tokens, Message: r.text(d.Content), Batch: batch, ToolCallID: call.ID}
+		intent := c.Event{Kind: c.EventCommand, Command: &display, Tokens: d.Tokens, Cost: d.Cost, Message: r.text(d.Content), Batch: batch, ToolCallID: call.ID}
 		if err := r.emit(ctx, &intent); err != nil {
 			return err
 		}
-		d.Tokens, d.Content = 0, ""
+		d.Tokens, d.Cost, d.Content = 0, "", ""
 		ok := r.Sentinel.Allow(ctx, cmd, display)
 		if r.Sentinel.Mode == c.SentinelPrompt {
 			answer := map[bool]string{true: "allowed", false: "denied"}[ok]

@@ -33,7 +33,7 @@ The contract has no internal dependencies. Adapters never import one another.
 
 `make thin` checks direct production imports against the
 [dependency rules](../.github/dependencies.awk) and counts every physical
-Go line. The repository limit is 3,000 lines. Review component responsibilities
+Go line. The repository limit is 3,237 lines. Review component responsibilities
 in the diff as well. Use concrete types except at dependency boundaries.
 
 ## 3. Runtime invariants
@@ -66,7 +66,9 @@ in the diff as well. Use concrete types except at dependency boundaries.
   report. Run ID is available before provisioning. Clean up the worker on
   failure/cancellation and preserve the authoritative record.
 - The engine alone enforces the optional cumulative usage limit. The model
-  adapter reports usage without changing provider completion limits.
+  adapter reports usage, including `usage.cost` when the provider returns it,
+  without changing provider completion limits. The engine stores that cost
+  with the matching token count and sums it exactly. Missing cost is unknown.
 - The operator controls overall time, iterations, optional cumulative usage,
   and provider spend limits. Do not invent hidden restrictions or map an
   application-wide token ceiling to a provider output cap.

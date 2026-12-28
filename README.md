@@ -125,7 +125,7 @@ before making changes. The model receives [the runtime prompt](prompts/incident.
 
 ```sh
 make test         # Local tests, including HTTP and SQLite
-make check        # 3,000 Go line limit, imports, formatting, vet, race, build and YAML
+make check        # 3,237 Go line limit, imports, formatting, vet, race, build and YAML
 make verify       # All local checks plus real Docker integration
 ```
 

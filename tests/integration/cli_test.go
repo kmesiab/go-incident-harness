@@ -49,13 +49,13 @@ func TestWorkstation(t *testing.T) {
 				calls = append(calls, map[string]any{"type": "function", "id": fmt.Sprint(i), "function": map[string]string{"name": "command", "arguments": string(args)}})
 			}
 			payload, _ := json.Marshal(calls)
-			fmt.Fprintf(w, `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":%s}}],"usage":{"total_tokens":5}}`, payload)
+			fmt.Fprintf(w, `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":%s}}],"usage":{"total_tokens":5,"cost":0.1}}`, payload)
 		default:
 			if !strings.Contains(string(b), `job_result`) {
-				fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"type":"function","id":"wait","function":{"name":"command","arguments":"{\"shell\":\"sleep 2\"}"}}]}}],"usage":{"total_tokens":1}}`)
+				fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"type":"function","id":"wait","function":{"name":"command","arguments":"{\"shell\":\"sleep 2\"}"}}]}}],"usage":{"total_tokens":1,"cost":0.2}}`)
 				return
 			}
-			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"verified"}}],"usage":{"total_tokens":2}}`)
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"verified"}}],"usage":{"total_tokens":2,"cost":0}}`)
 		}
 	}))
 	defer server.Close()
@@ -76,11 +76,12 @@ func TestWorkstation(t *testing.T) {
 	}
 	out := cli("run", "--task", "exercise workstation")
 	id := strings.TrimPrefix(strings.Fields(out)[0], "run_id=")
-	if !strings.Contains(out, "status=complete") || cli("report", "--run-id", id) != "verified" {
-		t.Fatal(out)
+	report := cli("report", "--run-id", id)
+	if !strings.Contains(out, "status=complete") || !strings.HasPrefix(report, "verified\nCost: $") {
+		t.Fatal(out, report)
 	}
 	replay := cli("replay", "--run-id", id)
-	for _, want := range []string{`"running":true`, `"exit_code":7`, `"stdout":"independent"`, `browser-ok\n"`, `"kind":"job_result"`, `"kind":"job_released"`, "[REDACTED]"} {
+	for _, want := range []string{`"running":true`, `"exit_code":7`, `"stdout":"independent"`, `browser-ok\n"`, `"kind":"job_result"`, `"kind":"job_released"`, "[REDACTED]", `"cost":0.1`} {
 		if !strings.Contains(replay, want) {
 			t.Errorf("missing %s in replay", want)
 		}

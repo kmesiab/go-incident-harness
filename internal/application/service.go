@@ -92,7 +92,22 @@ func Report(ctx context.Context, path, id string) (string, error) {
 	}
 	defer db.Close()
 	run, err := db.Get(ctx, id)
-	return run.Report, err
+	if err != nil {
+		return "", err
+	}
+	return run.Report + "\n" + costLine(run), nil
+}
+
+func costLine(r contract.RunResult) string {
+	cost := r.Cost
+	if cost == "" {
+		return "Cost: unknown"
+	}
+	line := "Cost: $" + string(cost)
+	if r.Uncosted > 0 {
+		line += fmt.Sprintf(" (incomplete; requests without confirmed cost: %d)", r.Uncosted)
+	}
+	return line
 }
 func Replay(ctx context.Context, path, id string) ([]contract.Event, error) {
 	db, err := reader(path, id)

@@ -41,8 +41,101 @@ func TestCanceledRequest(t *testing.T) {
 	}))
 	defer server.Close()
 	defer close(release)
-	if d, err := testClient(t, server.URL).Decide(ctx, c.Input{}); err != context.Canceled || d.Unmetered != 1 || d.Tokens != 0 {
+	if d, err := testClient(t, server.URL).Decide(ctx, c.Input{}); err != context.Canceled || d.Unmetered != 1 || d.Uncosted != 1 || d.Tokens != 0 || d.Cost != "" {
 		t.Fatalf("%+v %v", d, err)
+	}
+}
+
+type execOK struct{ c.Worker }
+
+func (w execOK) Provision(context.Context, c.WorkerSpec) (c.Worker, error) { return w, nil }
+func (execOK) Inventory(context.Context) (c.Inventory, error) {
+	return c.Inventory{Workspace: "/workspace"}, nil
+}
+func (execOK) Exec(context.Context, c.Command) (c.Result, error) {
+	return c.Result{ExitCode: 0, Stdout: "ok"}, nil
+}
+func (execOK) Close() error { return nil }
+
+func TestRecordsProviderCost(t *testing.T) {
+	var turn atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch turn.Add(1) {
+		case 1:
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"type":"function","id":"a","function":{"name":"command","arguments":"{\"shell\":\"pwd\"}"}},{"type":"function","id":"b","function":{"name":"command","arguments":"{\"shell\":\"ls\"}"}}]}}],"usage":{"total_tokens":5,"cost":0.1}}`)
+		case 2:
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"done"}}],"usage":{"total_tokens":2,"cost":0.2}}`)
+		default:
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"free"}}],"usage":{"total_tokens":1,"cost":0}}`)
+		}
+	}))
+	defer server.Close()
+	db, err := store.New(t.TempDir() + "/audit.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	deps := engine.Dependencies{Model: testClient(t, server.URL), Environment: execOK{}, Store: db, Sentinel: engine.Sentinel{Mode: c.SentinelAuto}}
+	spec := engine.Spec{Worker: c.WorkerSpec{MaxOutputBytes: c.DefaultOutputBytes}, Task: "test", Instructions: "inspect", Timeout: time.Minute, MaxIterations: 3}
+
+	result, err := engine.Run(t.Context(), deps, spec)
+	if err != nil || result.Status != c.StatusComplete || result.Report != "done" || result.Tokens != 7 || result.Cost != "0.3" || result.Uncosted != 0 {
+		t.Fatalf("%+v %v", result, err)
+	}
+	events, err := db.Events(t.Context(), result.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var commands, reports int
+	for _, e := range events {
+		switch e.Kind {
+		case c.EventCommand:
+			commands++
+			if commands == 1 && (e.Tokens != 5 || e.Cost != "0.1") {
+				t.Fatalf("first command: %+v", e)
+			}
+			if commands == 2 && (e.Tokens != 0 || e.Cost != "") {
+				t.Fatalf("second command counted twice: %+v", e)
+			}
+		case c.EventReport:
+			reports++
+			if e.Cost != "0.2" || e.Tokens != 2 {
+				t.Fatalf("report: %+v", e)
+			}
+		}
+	}
+	if commands != 2 || reports != 1 {
+		t.Fatalf("commands=%d reports=%d events=%+v", commands, reports, events)
+	}
+
+	free, err := engine.Run(t.Context(), deps, spec)
+	if err != nil || free.Cost != "0" || free.Uncosted != 0 || free.Report != "free" {
+		t.Fatalf("free model: %+v %v", free, err)
+	}
+}
+
+func TestMissingCostIsIncomplete(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"done"}}],"usage":{"total_tokens":4}}`)
+	}))
+	defer server.Close()
+	db, err := store.New(t.TempDir() + "/audit.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	deps := engine.Dependencies{Model: testClient(t, server.URL), Environment: execOK{}, Store: db, Sentinel: engine.Sentinel{Mode: c.SentinelAuto}}
+	spec := engine.Spec{Worker: c.WorkerSpec{MaxOutputBytes: c.DefaultOutputBytes}, Task: "test", Instructions: "inspect", Timeout: time.Minute, MaxIterations: 2}
+	result, err := engine.Run(t.Context(), deps, spec)
+	if err != nil || result.Report != "done" || result.Cost != "0" || result.Uncosted != 1 || result.Tokens != 4 {
+		t.Fatalf("%+v %v", result, err)
+	}
+	events, err := db.Events(t.Context(), result.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if events[len(events)-1].Kind != c.EventReport || events[len(events)-1].Cost != "" || events[len(events)-1].Tokens != 4 {
+		t.Fatalf("%+v", events[len(events)-1])
 	}
 }
 
