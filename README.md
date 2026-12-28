@@ -185,11 +185,11 @@ before making changes. The model receives [the runtime prompt](prompts/incident.
 
 ```sh
 make test         # Local tests, including HTTP and SQLite
-make check        # 3,237 Go line limit, imports, formatting, vet, race, build and YAML
+make check        # 3,000 production Go line limit, imports, formatting, vet, race, build and YAML
 make verify       # All local checks plus real Docker integration
 ```
 
-The line limit counts all Go files, including tests, comments and blank lines.
+The line limit counts production Go files, excluding tests. Comments and blank lines still count. 3,000 is a general rule of thumb and does not include tests.
 [CI](.github/workflows/ci.yml) runs the Go and Docker jobs separately.
 See [development checks](docs/operations.md#development) for image targets
 and network requirements.

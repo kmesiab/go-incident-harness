@@ -6,8 +6,20 @@
 >
 > — Antoine de Saint-Exupéry, *Wind, Sand and Stars*
 
-That is the bar for every line written and every pull request: strip it down,
-remove the abstraction, make the thing obvious.
+The Linus Torvalds filter is the bar for every line and every pull request:
+strip it down, kill the abstraction, make the thing obvious.
+
+Limit the tendency to add more features and more tools. A new tool or feature
+earns its place by removing exploration or by adding absolute across-the-board
+improvements. Otherwise pull it out, because it is something somebody could
+choose to use. Graphify is a simple tooling addition like Git. It may be a
+critical foundational addition, and that is why it will be tested. If it does
+not add absolute across-the-board improvements, pull it out.
+
+Long-term memory and compaction are rejected. The agent is stateless and
+re-explores. Context bloat is handled by giving the model a graph, a
+dependency graph with entry points, invariants, and sharp edges, instead of
+letting it walk the territory.
 
 Read [the design contract](docs/design-contract.md) before changing code.
 Keep the [runtime prompt](prompts/incident.md) separate from these contributor
@@ -48,7 +60,7 @@ instructions. The loader rejects this file as an investigation prompt.
 1. Name the user-visible behavior and the smallest component that can own it.
    Ask what could be deleted if the existing CLI, shell or database did its job.
 2. Test the real boundary, including failure and cancellation where relevant.
-   Run `make check`. Every Go line counts toward 3,000, including tests.
+   Run `make check`. 3,000 is a general rule of thumb and does not include tests.
 3. Review the whole diff from the PR base. Trace task → model → command →
    evidence → cleanup. Reject a second owner, provider-specific orchestration,
    hidden policy, unexplained indirection or a regression traded for line count.
