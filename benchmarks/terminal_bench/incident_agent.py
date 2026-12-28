@@ -51,6 +51,7 @@ class IncidentHarnessAgent(BaseAgent):
         if not prompt.is_file():
             raise RuntimeError(f"harness prompt missing: {prompt}")
 
+        await _ensure_inventory_network()
         container = await _main_container(environment.session_id)
         work = Path(self.logs_dir) / "incident"
         work.mkdir(parents=True, exist_ok=True)
@@ -68,7 +69,7 @@ environment:
   image: {image}
   user: root
   shell: /bin/bash
-  network: none
+  network: public
   tools: []
   packages: []
 repositories: []
@@ -114,6 +115,45 @@ output: {{format: markdown, directory: ./reports}}
             "max_iterations": MAX_ITERATIONS,
         }
 
+
+
+async def _ensure_inventory_network() -> None:
+    """Create the Docker network whose name the harness copies into inventory.
+
+    The harness rejects the names bridge, host, and default, and it accepts
+    none or an operator-provisioned network name. The shim does not attach the
+    Harbor task container to this network. The name is only the text the model
+    sees as "network policy". Harbor's default task network mode is public.
+    """
+    proc = await asyncio.create_subprocess_exec(
+        "/usr/bin/docker",
+        "network",
+        "inspect",
+        "--format",
+        "{{.Name}} {{.Driver}} {{.Internal}}",
+        "public",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await proc.communicate()
+    if proc.returncode == 0:
+        fields = out.decode().split()
+        if fields[:2] != ["public", "bridge"] or (len(fields) > 2 and fields[2] == "true"):
+            raise RuntimeError(f"docker network public is not a non-internal bridge: {out.decode().strip()}")
+        return
+    created = await asyncio.create_subprocess_exec(
+        "/usr/bin/docker",
+        "network",
+        "create",
+        "--driver",
+        "bridge",
+        "public",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _, cerr = await created.communicate()
+    if created.returncode != 0:
+        raise RuntimeError(cerr.decode() or "failed to create docker network public")
 
 async def _docker(*args: str) -> str:
     proc = await asyncio.create_subprocess_exec(
