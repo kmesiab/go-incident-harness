@@ -59,7 +59,11 @@ func buildRequest(model string, in contract.Input) (request, error) {
 			messages = append(messages, message{Role: "assistant", Content: e.AssistantContent})
 		}
 		args := content(map[string]string{"shell": e.Command.Shell})
-		call := toolCall{ID: e.ToolCallID, Type: "function", Function: function{Name: "command", Arguments: json.RawMessage(args)}}
+		quoted, err := json.Marshal(args)
+		if err != nil {
+			return request{}, err
+		}
+		call := toolCall{ID: e.ToolCallID, Type: "function", Function: function{Name: "command", Arguments: quoted}}
 		messages[assistant].ToolCalls = append(messages[assistant].ToolCalls, call)
 		messages = append(messages, message{Role: "tool", ToolCallID: e.ToolCallID, Content: content(e.Result)})
 		for len(updates) > 0 && updates[0].AfterExchange == i+1 {

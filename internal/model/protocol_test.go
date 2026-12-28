@@ -104,6 +104,11 @@ func TestFullCommandHistory(t *testing.T) {
 	}
 	var results int
 	for _, msg := range m {
+		for _, call := range msg.ToolCalls {
+			if len(call.Function.Arguments) == 0 || call.Function.Arguments[0] != '"' {
+				t.Fatalf("history arguments must be a JSON string: %s", call.Function.Arguments)
+			}
+		}
 		if msg.Role != "tool" {
 			continue
 		}
