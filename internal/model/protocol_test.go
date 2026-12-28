@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,16 +20,34 @@ func TestExactShell(t *testing.T) {
 	}
 }
 
-func TestHistoryWindow(t *testing.T) {
-	in := c.Input{Inventory: c.Inventory{Workspace: "/app"}, History: []c.Exchange{
-		{Batch: 1, ToolCallID: "expired"}, {Batch: 3, ToolCallID: "a"}, {Batch: 3, ToolCallID: "b"},
-	}, JobUpdates: []c.JobUpdate{{AfterExchange: 3, Event: c.Event{Batch: 1, Message: "late result"}}}}
-	req, err := buildRequest("test", in, 1)
-	m := req.Messages
-	if err != nil || len(m) != 7 || len(m[3].ToolCalls) != 2 || m[4].ToolCallID != "a" || m[5].ToolCallID != "b" || !strings.Contains(m[6].Content, "late result") {
-		t.Fatalf("%+v %v", m, err)
+func TestFullCommandHistory(t *testing.T) {
+	in := c.Input{Inventory: c.Inventory{Workspace: "/app"}}
+	for batch := 1; batch <= 30; batch++ {
+		id := strconv.Itoa(batch)
+		in.History = append(in.History, c.Exchange{Batch: batch, ToolCallID: id, Command: c.Command{Shell: "echo " + id}, Result: c.Result{Stdout: "output " + id}})
 	}
-	if !strings.Contains(m[1].Content, "/app") || strings.Contains(m[0].Content, "No repositories") || strings.Contains(content(req), "expired") {
-		t.Fatal(m)
+	in.History = append(in.History, c.Exchange{Batch: 30, ToolCallID: "extra", Command: c.Command{Shell: "pwd"}})
+	in.JobUpdates = []c.JobUpdate{{AfterExchange: 1, Event: c.Event{Batch: 1, Message: "early update"}}}
+	req, err := buildRequest("test", in)
+	m := req.Messages
+	if err != nil || len(m) != 64 || !strings.Contains(m[4].Content, "early update") {
+		t.Fatalf("got %d messages, err=%v", len(m), err)
+	}
+	if !strings.Contains(m[1].Content, "/app") || strings.Contains(m[0].Content, "No repositories") {
+		t.Fatal(m[:2])
+	}
+	var results int
+	for _, msg := range m {
+		if msg.Role != "tool" {
+			continue
+		}
+		want := in.History[results]
+		if msg.ToolCallID != want.ToolCallID || msg.Content != content(want.Result) {
+			t.Fatalf("result %d: %+v", results, msg)
+		}
+		results++
+	}
+	if results != len(in.History) || len(m[len(m)-3].ToolCalls) != 2 {
+		t.Fatal("missing result or split command batch")
 	}
 }
