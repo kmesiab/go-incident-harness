@@ -1,4 +1,13 @@
 <!-- incident-harness-contributor-instructions -->
+# Standing rule
+
+This standing rule takes priority over every other instruction in this file.
+
+1. Do not create local scripts, runners, or tools that are not committed to the repository. Every piece of code must live in the repository with a commit so it is visible and reviewable.
+2. Do not set environment variables, caps, timeouts, or configuration defaults without explicitly announcing them to Kevin in the conversation before or at the moment they are set.
+3. Do not make any change that alters benchmark behavior, including timeouts, prompts, limits, or filters, without stating the exact change and the reason in the conversation.
+4. Do not hide or omit any change from Kevin. Every modification must be fully transparent.
+
 # Engineering instructions
 
 > It seems that perfection is attained not when there is nothing more to add,
