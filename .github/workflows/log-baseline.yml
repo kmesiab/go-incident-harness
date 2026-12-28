@@ -1,0 +1,54 @@
+name: Terminal-Bench 2.1 log baseline
+on:
+  push:
+    branches: [benchmark/v4-log-df9fc983]
+    paths: [.github/workflows/log-baseline.yml]
+permissions: {}
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HARNESS: df9fc983675ff348f1850c2eac9351e854974a9673e86b5ca16cf7ef7a8f9732
+      SOURCE: 12b7565679ce5006230b820666353673a133db93
+      TASK: log-summary-date-ranges
+      IMAGE: alexgshaw/log-summary-date-ranges@sha256:cbeb6ba905c2fec294f16cd5e16e3ea7f2e04d38ac2484d51a11de262aa7dc51
+    steps:
+      - name: Pull pinned harness
+        run: |
+          git clone --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          git checkout --detach "$HARNESS"
+          test "$(git rev-parse HEAD)" = "$HARNESS"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build and check task inputs
+        run: |
+          set -eo pipefail
+          git init -q upstream
+          git -C upstream fetch --depth=1 https://github.com/harbor-framework/terminal-bench-2-1.git "$SOURCE"
+          test "$(git -C upstream rev-parse FETCH_HEAD)" = "$SOURCE"
+          git -C upstream show "FETCH_HEAD:tasks/$TASK/instruction.md" > instruction.md
+          echo "c1d4516ad4ec2238209740eaf01291df9ab48b0028a3fc5df383c6f831453484  instruction.md" | sha256sum -c -
+          sha256sum prompts/incident.md
+          docker pull "$IMAGE" >pull.log & pull=$!
+          make build
+          wait "$pull"
+          docker image inspect "$IMAGE" --format '{{.Id}} {{.Config.WorkingDir}}'
+          test "$(docker image inspect "$IMAGE" --format '{{.Config.WorkingDir}}')" = /app
+      - name: Grade untouched image
+        run: |
+          set -eo pipefail
+          git -C upstream checkout "$SOURCE" -- "tasks/$TASK/tests"
+          mkdir -p logs/verifier
+          docker create --name graded --cpus 1 --memory 2048m -w /app --entrypoint /bin/bash "$IMAGE" /tests/test.sh
+          docker cp "upstream/tasks/$TASK/tests" graded:/tests
+          docker cp logs graded:/logs
+          timeout 900 docker start -a graded >grader.log 2>&1 || tail -20 grader.log
+          docker cp graded:/logs/verifier/. logs/verifier/
+          docker rm -fv graded
+          test -s logs/verifier/ctrf.json || { tail -25 grader.log; exit 1; }
+          jq -e '.results.summary | ., (.tests == 2 and .failed + .passed == 2)' logs/verifier/ctrf.json
+          echo "Reward $(cat logs/verifier/reward.txt)"
+          grep -qx 0 logs/verifier/reward.txt
