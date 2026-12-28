@@ -3,6 +3,7 @@ package contract
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -133,10 +134,12 @@ type CommandCall struct {
 }
 type Decision struct {
 	Unmetered  int           `json:"-"`
+	Uncosted   int           `json:"-"`
 	Calls      []CommandCall `json:"-"`
 	Content    string        `json:"-"` // assistant text accompanying a tool-call batch
 	Report     string        `json:"report,omitempty"`
 	Tokens     int           `json:"-"`
+	Cost       json.Number   `json:"-"` // empty means the provider omitted usage.cost
 	Diagnostic string        `json:"-"` // rejected visible tool arguments, redacted by the engine
 }
 type Input struct {
@@ -195,20 +198,23 @@ type Event struct {
 	Result     *Result      `json:"result,omitempty"`
 	Message    string       `json:"message,omitempty"`
 	Tokens     int          `json:"tokens,omitempty"`
+	Cost       json.Number  `json:"cost,omitempty"`
 	Batch      int          `json:"batch,omitempty"`
 	ToolCallID string       `json:"tool_call_id,omitempty"`
 }
 type RunResult struct {
-	Unmetered   int       `json:"unmetered_requests,omitempty"`
-	RunID       string    `json:"run_id"`
-	Status      RunStatus `json:"status"`
-	Report      string    `json:"report"`
-	EvidenceIDs []string  `json:"evidence_ids"`
-	Iterations  int       `json:"iterations"`
-	Tokens      int       `json:"tokens"`
-	StartedAt   time.Time `json:"started_at"`
-	FinishedAt  time.Time `json:"finished_at"`
-	Finalized   bool      `json:"-"`
+	Unmetered   int         `json:"unmetered_requests,omitempty"`
+	Uncosted    int         `json:"uncosted_requests,omitempty"`
+	RunID       string      `json:"run_id"`
+	Status      RunStatus   `json:"status"`
+	Report      string      `json:"report"`
+	EvidenceIDs []string    `json:"evidence_ids"`
+	Iterations  int         `json:"iterations"`
+	Tokens      int         `json:"tokens"`
+	Cost        json.Number `json:"cost"`
+	StartedAt   time.Time   `json:"started_at"`
+	FinishedAt  time.Time   `json:"finished_at"`
+	Finalized   bool        `json:"-"`
 }
 type Store interface {
 	Append(context.Context, Event) error

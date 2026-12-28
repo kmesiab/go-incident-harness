@@ -81,6 +81,7 @@ func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decisi
 			return pending, err
 		}
 		pending.Unmetered++
+		pending.Uncosted++
 		resp, err := c.http.Do(req)
 		if err != nil {
 			return pending, cmp.Or(ctx.Err(), ErrTransport)
@@ -106,9 +107,12 @@ func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decisi
 			return pending, errors.New("model response exceeds 2 MiB; provider usage unavailable")
 		}
 		d, err := decodeResponse(raw)
-		d.Unmetered = pending.Unmetered
+		d.Unmetered, d.Uncosted = pending.Unmetered, pending.Uncosted
 		if d.Tokens > 0 {
 			d.Unmetered--
+		}
+		if d.Cost != "" {
+			d.Uncosted--
 		}
 		return d, err
 	}

@@ -96,8 +96,10 @@ leave a recoverable investigation. Save the ID even when the command fails.
 
 Replace `RUN_ID` with the printed value. Both commands open SQLite read-only.
 They need no model key, worker, prompt or provider access. `report` reads
-the committed result, including an incomplete or budget-exhausted report.
-`replay` verifies and prints the stored events in sequence as JSON Lines.
+the committed result, including an incomplete or budget-exhausted report,
+then prints one additional line with the stored run cost. The model's
+report text is unchanged. `replay` verifies and prints the stored events
+in sequence as JSON Lines, including any recorded response cost.
 It can read a run before finalization and never re-executes a command.
 
 To read a run, `report` and `replay` require only the version and database
@@ -117,7 +119,9 @@ The start event includes the task, model ID, hash of the role and instruction
 text, limits, configured image and repository requests. Inventory records the
 resolved image, successful checkout revisions, tools and access gaps.
 Subsequent events include commands, prompt decisions, results, job updates,
-protocol rejections and model reports as applicable.
+protocol rejections and model reports as applicable. A model response's
+token count and provider cost are stored on the same event. In a batch of
+commands, both values appear only on the first command event.
 
 The store hashes each serialized event and the final result with SHA-256.
 Readers check the corresponding hashes and run IDs. Replay also checks
@@ -150,6 +154,14 @@ retries because the harness cannot verify usage for a failed request.
 The report flags requests with unconfirmed usage. The token total only
 includes usage the provider returned before the request ended. Check the
 provider’s records for charges from requests that timed out.
+
+The harness records `usage.cost` from each Chat Completions response.
+OpenRouter reports that amount in credits, and one credit is $1 USD.
+The harness does not estimate cost from token counts or a local price
+list, and it does not add the fee charged when credits are purchased.
+A missing cost is unknown. A free model can report `$0`. If any request
+has no confirmed cost, the run total is marked incomplete. `report`
+prints that stored total on its own line after the model report.
 
 ## Asynchronous commands
 

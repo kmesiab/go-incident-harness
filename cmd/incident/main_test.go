@@ -60,7 +60,7 @@ func TestRecoverAfterProvisionFailure(t *testing.T) {
 		}
 		return out.String()
 	}
-	if got := recoverRun("report"); got != string(report)+"\n" {
+	if got := recoverRun("report"); got != string(report)+"\nCost: $0\n" {
 		t.Fatal(got)
 	}
 	var event contract.Event

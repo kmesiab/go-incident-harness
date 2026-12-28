@@ -112,7 +112,8 @@ Operators issue, renew and revoke credentials outside the harness.
 
 Token usage arrives **after** a request. A response can exceed the remaining
 budget and incur charges even when its commands are rejected. Set a separate
-spending limit at the provider.
+spending limit at the provider. The harness records the provider's reported
+cost; it does not enforce a dollar spending limit.
 
 ## Storage and output
 

@@ -8,6 +8,32 @@ import (
 	c "github.com/kmesiab/go-incident-harness/internal/contract"
 )
 
+func TestUsageCost(t *testing.T) {
+	decode := func(usage string) c.Decision {
+		t.Helper()
+		d, err := decodeResponse([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"done"}}],"usage":` + usage + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	if d := decode(`{"total_tokens":3,"cost":0}`); d.Cost != "0" || d.Tokens != 3 {
+		t.Fatalf("free model: %+v", d)
+	}
+	if d := decode(`{"total_tokens":3,"cost":0.1}`); d.Cost != "0.1" {
+		t.Fatalf("decimal: %+v", d)
+	}
+	if d := decode(`{"total_tokens":3,"cost":8.41005e-05}`); d.Cost != "0.0000841005" {
+		t.Fatalf("scientific: %+v", d)
+	}
+	if d := decode(`{"total_tokens":3}`); d.Cost != "" || d.Tokens != 3 {
+		t.Fatalf("missing cost: %+v", d)
+	}
+	if d := decode(`{"total_tokens":3,"cost":-1}`); d.Cost != "" {
+		t.Fatalf("negative cost: %+v", d)
+	}
+}
+
 func TestExactShell(t *testing.T) {
 	const command = "cd /tmp && printf 'a\\nb' | sort"
 	if got, ok := parseShell(content(map[string]string{"shell": command})); !ok || got != command {

@@ -90,7 +90,8 @@ type response struct {
 	Choices json.RawMessage
 	Error   json.RawMessage
 	Usage   struct {
-		TotalTokens int `json:"total_tokens"`
+		TotalTokens int             `json:"total_tokens"`
+		Cost        json.RawMessage `json:"cost"`
 	}
 }
 
@@ -105,7 +106,7 @@ func decodeResponse(raw []byte) (contract.Decision, error) {
 	}
 	// Report actual usage, including on malformed responses. The engine owns
 	// cumulative budget acceptance and decides whether unknown usage is allowed.
-	d := contract.Decision{Tokens: max(0, out.Usage.TotalTokens)}
+	d := contract.Decision{Tokens: max(0, out.Usage.TotalTokens), Cost: contract.ParseUSD(out.Usage.Cost)}
 	if hasPayload(out.Error) {
 		return d, ErrUpstream
 	}
