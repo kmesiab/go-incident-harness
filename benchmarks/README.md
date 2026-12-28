@@ -2,6 +2,69 @@
 
 ## Terminal-Bench 2.1
 
+### Nemotron 3.5 Lightning on 85f01b3
+
+The [CLI](https://github.com/kmesiab/go-incident-harness/commit/85f01b390b925e65f004adf0485523f704b33946032d921cc59edfb6fae97021) ran four selected tasks with
+`nvidia/nemotron-3.5-lightning:free` through OpenRouter. Only the log task
+passed on the first attempt. The Git task timed out. A single HTTP 502
+ended each of the other two runs.
+
+| Task and log | Attempt | Checks passed | CLI time | Commands | Outcome |
+| --- | --- | ---: | ---: | ---: | --- |
+| [build-pmars](https://github.com/kmesiab/go-incident-harness/actions/runs/52195659553/job/161405395511) | First | No tests ran | 85.87 s | 27 | HTTP 502 |
+| [custom-memory-heap-crash](https://github.com/kmesiab/go-incident-harness/actions/runs/52195659553/job/161405395377) | First | 5/6 | 56.43 s | 7 | HTTP 502 |
+| [fix-git](https://github.com/kmesiab/go-incident-harness/actions/runs/52195659553/job/161405395237) | First | 0/2 | 900.68 s | 64 | Timed out |
+| [log-summary-date-ranges](https://github.com/kmesiab/go-incident-harness/actions/runs/52195659553/job/161405395382) | First | 2/2 | 64.07 s | 6 | Passed |
+| [build-pmars](https://github.com/kmesiab/go-incident-harness/actions/runs/52196089380/job/161406773048) | Second | No tests ran | 901.02 s | 198 | Timed out |
+| [custom-memory-heap-crash](https://github.com/kmesiab/go-incident-harness/actions/runs/52196089380/job/161406773424) | Second | 1/6 | 1809.68 s | 92 | Timed out |
+
+The second attempts used fresh containers. A test proxy could repeat
+the same request up to twice on HTTP 502, 503 or 504.
+Neither run received one of those errors, so the proxy never retried a
+request. Both runs hit the time limit. The heap changes left only one
+check passing, down from five on the untouched image.
+
+OpenRouter reported $0 for 396 responses and 10,502,216 tokens. The CLI
+recorded 10,449,782 tokens. The difference of 52,434 tokens came from the
+last heap response, which arrived after the CLI timed out.
+
+#### What got in the way
+
+- **Provider errors.** The [model client](https://github.com/kmesiab/go-incident-harness/blob/85f01b390b925e65f004adf0485523f704b33946032d921cc59edfb6fae97021/internal/model/client.go#L83)
+  returned an error on the first 502. The CLI ended both investigations
+  without giving the model another chance to finish.
+
+- **Git recovery.** The [harness](https://github.com/kmesiab/go-incident-harness/blob/85f01b390b925e65f004adf0485523f704b33946032d921cc59edfb6fae97021/internal/model/protocol.go#L53)
+  said no repositories were checked out. The image already contained one.
+  The model found it on command 3, expired the reflog on command 20 and
+  merged a different commit on command 48. The first 64 model responses took 858 seconds.
+  The 64 commands took 18 seconds from dispatch to recorded result.
+- **Log analysis.** The worker took 14.67 seconds to start, including
+  [installing Git](https://github.com/kmesiab/go-incident-harness/blob/85f01b390b925e65f004adf0485523f704b33946032d921cc59edfb6fae97021/internal/worker/image.go#L33). None of the six commands used Git.
+- **pMARS.** The first run stopped during a package installation. On the
+  second run the model wrote four Debian package sources without blank
+  lines between them. APT could no longer find the compiler. The grader
+  could not install its dependencies on either attempt. Both runs recorded
+  reward 0 without running the tests.
+- **Command history.** On the second pMARS run the [CLI](https://github.com/kmesiab/go-incident-harness/blob/85f01b390b925e65f004adf0485523f704b33946032d921cc59edfb6fae97021/internal/model/protocol.go#L62)
+  sent 13.51 MB of tool messages. Of that, 13.37 MB repeated earlier
+  results. The provider reported 5,966,400 cached prompt tokens out of
+  6,244,193. The byte count measures request size. It cannot tell us how
+  much time shorter requests would save.
+
+#### How to reproduce the runs
+
+The [untouched images](https://github.com/kmesiab/go-incident-harness/actions/runs/52195418794) all earned zero.
+The [initial workflow](https://github.com/kmesiab/go-incident-harness/blob/db8bcd85e07d24d336088948907a98e2822ec2aa9c920a32f591502f17bd9371/.github/workflows/terminal-bench.yml)
+and [retry workflow](https://github.com/kmesiab/go-incident-harness/blob/080b95a7b5b0f106d3c578edd2fd29130f079a51a722ff62677eeabf25092acc/.github/workflows/terminal-bench.yml)
+record the [task revision](https://github.com/harbor-framework/terminal-bench-2-1/tree/12b7565679ce5006230b820666353673a133db93),
+image digests, [prompt](https://github.com/kmesiab/go-incident-harness/blob/85f01b390b925e65f004adf0485523f704b33946032d921cc59edfb6fae97021/prompts/incident.md), launch settings and grading commands.
+The heap task had 30 minutes. Each other task had 15 minutes.
+The harness allowed 1,000 turns and 1 MiB per result with no token cutoff.
+Each grader ran after the CLI exited, with one CPU and 2 GiB of memory.
+Those resource limits applied only to grading. CLI time includes setup
+and saving the worker filesystem for grading.
+
 ### Incident prompt comparison on 643cc6b
 
 The runner built the CLI once per job from [643cc6b](https://github.com/kmesiab/go-incident-harness/commit/643cc6b47fccf4efd763c4abe3c09fd7cda902392dea3d3e5e5e5bab83df4a9b).
