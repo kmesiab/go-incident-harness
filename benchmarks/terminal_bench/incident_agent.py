@@ -1,0 +1,151 @@
+"""Harbor external agent that runs the incident harness inside the Harbor task container.
+
+Harbor starts the official task environment and grades it with the task verifier.
+This agent runs `incident run` on the host and points the harness Docker calls at
+the Harbor task container, so the harness does not start a second container.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+from pathlib import Path
+
+from harbor.agents.base import BaseAgent
+from harbor.environments.base import BaseEnvironment
+from harbor.environments.docker.docker import _sanitize_docker_compose_project_name
+from harbor.models.agent.context import AgentContext
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+MODEL = "deepseek/deepseek-v4.1-flash-1214"
+# Official Terminal-Bench 4.1 agent timeout on every task.
+AGENT_TIMEOUT_SEC = 28800
+# Harness requires max_iterations >= 1. This value is high enough that the
+# official 28800-second timeout ends the run first.
+MAX_ITERATIONS = 100000
+
+
+class IncidentHarnessAgent(BaseAgent):
+    @staticmethod
+    def name() -> str:
+        return "incident-harness"
+
+    def version(self) -> str | None:
+        return None
+
+    async def setup(self, environment: BaseEnvironment) -> None:
+        return None
+
+    async def run(
+        self,
+        instruction: str,
+        environment: BaseEnvironment,
+        context: AgentContext,
+    ) -> None:
+        binary = REPO / "bin" / "incident"
+        if not binary.is_file():
+            raise RuntimeError(f"harness binary missing: {binary}")
+        prompt = REPO / "prompts" / "incident.md"
+        if not prompt.is_file():
+            raise RuntimeError(f"harness prompt missing: {prompt}")
+
+        container = await _main_container(environment.session_id)
+        work = Path(self.logs_dir) / "incident"
+        work.mkdir(parents=True, exist_ok=True)
+        shutil.copy(prompt, work / "incident.md")
+        (work / "instruction.md").write_text(instruction)
+
+        image = await _image_id(container)
+        config = f"""version: 1
+sentinel: auto
+agent:
+  role: Senior DevOps Engineer
+  model: {MODEL}
+  instructions: incident.md
+environment:
+  image: {image}
+  user: root
+  shell: /bin/bash
+  network: none
+  tools: []
+  packages: []
+repositories: []
+credentials: {{}}
+permissions: {{mode: read-only}}
+limits: {{timeout: {AGENT_TIMEOUT_SEC}s, max_iterations: {MAX_ITERATIONS}, max_tokens: 0, max_output_bytes: 1048576}}
+storage: {{driver: sqlite, path: ./data/runs.db}}
+output: {{format: markdown, directory: ./reports}}
+"""
+        (work / "run.yaml").write_text(config)
+
+        shim_dir = work / "shim-bin"
+        shim_dir.mkdir(exist_ok=True)
+        shutil.copy(HERE / "docker", shim_dir / "docker")
+        (shim_dir / "docker").chmod(0o755)
+
+        env = dict(os.environ)
+        env["PATH"] = str(shim_dir) + ":" + env.get("PATH", "")
+        env["HARBOR_TASK_CONTAINER"] = container
+        env["HARBOR_SHIM_STATE"] = str(work / "shim-state")
+        Path(env["HARBOR_SHIM_STATE"]).mkdir(exist_ok=True)
+
+        log_path = work / "cli.log"
+        with log_path.open("w") as log:
+            proc = await asyncio.create_subprocess_exec(
+                str(binary),
+                "run",
+                "--config",
+                "run.yaml",
+                "--task",
+                instruction,
+                cwd=work,
+                env=env,
+                stdout=log,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+            code = await proc.wait()
+        context.metadata = {
+            "incident_exit": code,
+            "harbor_container": container,
+            "model": MODEL,
+            "agent_timeout_sec": AGENT_TIMEOUT_SEC,
+            "max_iterations": MAX_ITERATIONS,
+        }
+
+
+async def _docker(*args: str) -> str:
+    proc = await asyncio.create_subprocess_exec(
+        "/usr/bin/docker",
+        *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(err.decode() or out.decode() or "docker failed")
+    return out.decode().strip()
+
+
+async def _main_container(session_id: str) -> str:
+    project = _sanitize_docker_compose_project_name(session_id)
+    listing = await _docker(
+        "ps",
+        "--filter",
+        f"label=com.docker.compose.project={project}",
+        "--filter",
+        "label=com.docker.compose.service=main",
+        "--format",
+        "{{.ID}}",
+    )
+    ids = [line for line in listing.splitlines() if line.strip()]
+    if len(ids) != 1:
+        raise RuntimeError(
+            f"expected one Harbor main container for project {project}, found {ids}"
+        )
+    return ids[0]
+
+
+async def _image_id(container: str) -> str:
+    return await _docker("inspect", "--format", "{{.Image}}", container)
