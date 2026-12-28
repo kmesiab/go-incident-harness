@@ -198,7 +198,6 @@ func (r *run) investigate(ctx context.Context, w c.WorkerSpec) (err error) {
 		case errors.Is(modelErr, c.ErrModelRequest):
 			msg, _ := bounded(r.text(modelErr.Error()), maxDiagnosticBytes)
 			r.requestFailures = append(r.requestFailures, msg)
-			err = r.emit(ctx, &c.Event{Kind: c.EventModelRequestFailed, Tokens: d.Tokens, Cost: d.Cost, Message: msg})
 		case limit > 0 && d.Tokens <= 0:
 			return errors.Join(modelErr, errors.New("provider did not report positive token usage"))
 		case modelErr != nil && !errors.Is(modelErr, c.ErrModelProtocol):

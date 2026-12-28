@@ -234,7 +234,7 @@ func TestContinuesAfterModelRequestFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ran, recorded bool
+	var ran bool
 	for _, e := range events {
 		if e.Kind == c.EventCommand && e.Command != nil && e.Command.Shell == "pwd" {
 			ran = true
@@ -242,18 +242,9 @@ func TestContinuesAfterModelRequestFailure(t *testing.T) {
 		if e.Kind == c.EventProtocolRejected {
 			t.Fatalf("command rejected: %+v", e)
 		}
-		if e.Kind == c.EventModelRequestFailed {
-			if e.Message == "" || e.Message == "model request failed" || !strings.Contains(e.Message, "model request failed:") {
-				t.Fatalf("missing underlying cause: %+v", e)
-			}
-			recorded = true
-		}
 	}
 	if !ran {
 		t.Fatalf("command never reached the terminal: %+v", events)
-	}
-	if !recorded {
-		t.Fatalf("survived model-request failure omitted from the run record: %+v", events)
 	}
 	if body, _ := laterBody.Load().(string); strings.Contains(body, "model request failed") {
 		t.Fatal("failure cause was fed back to the model")
@@ -288,18 +279,5 @@ func TestIncompleteReportKeepsModelRequestCause(t *testing.T) {
 	}
 	if result.Report == "Investigation incomplete: iteration limit exhausted" || !strings.Contains(result.Report, "model request failed:") {
 		t.Fatalf("saved report omitted the underlying cause: %q", result.Report)
-	}
-	events, err := db.Events(t.Context(), result.RunID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var recorded bool
-	for _, e := range events {
-		if e.Kind == c.EventModelRequestFailed && strings.Contains(e.Message, "model request failed:") && e.Message != "model request failed" {
-			recorded = true
-		}
-	}
-	if !recorded {
-		t.Fatalf("survived model-request failure omitted from the run record: %+v", events)
 	}
 }

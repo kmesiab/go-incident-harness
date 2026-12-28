@@ -7,29 +7,9 @@ import (
 	"github.com/kmesiab/go-incident-harness/internal/contract"
 )
 
-// toolArgs accepts the Chat Completions string form and a raw JSON object.
-type toolArgs string
-
-func (a *toolArgs) UnmarshalJSON(b []byte) error {
-	if len(b) == 0 || string(b) == "null" {
-		*a = ""
-		return nil
-	}
-	if b[0] == '"' {
-		var s string
-		if err := json.Unmarshal(b, &s); err != nil {
-			return err
-		}
-		*a = toolArgs(s)
-		return nil
-	}
-	*a = toolArgs(b)
-	return nil
-}
-
 type function struct {
 	Name        string          `json:"name"`
-	Arguments   toolArgs        `json:"arguments,omitempty"`
+	Arguments   json.RawMessage `json:"arguments,omitempty"`
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 }
@@ -79,7 +59,7 @@ func buildRequest(model string, in contract.Input) (request, error) {
 			messages = append(messages, message{Role: "assistant", Content: e.AssistantContent})
 		}
 		args := content(map[string]string{"shell": e.Command.Shell})
-		call := toolCall{ID: e.ToolCallID, Type: "function", Function: function{Name: "command", Arguments: toolArgs(args)}}
+		call := toolCall{ID: e.ToolCallID, Type: "function", Function: function{Name: "command", Arguments: json.RawMessage(args)}}
 		messages[assistant].ToolCalls = append(messages[assistant].ToolCalls, call)
 		messages = append(messages, message{Role: "tool", ToolCallID: e.ToolCallID, Content: content(e.Result)})
 		for len(updates) > 0 && updates[0].AfterExchange == i+1 {
@@ -180,14 +160,27 @@ func decodeResponse(raw []byte) (contract.Decision, error) {
 			reason = "tool_type"
 		}
 		if reason != "" {
-			d.Diagnostic = string(call.Function.Arguments)
+			d.Diagnostic = argumentText(call.Function.Arguments)
 			return d, protocolError(reason)
 		}
 		ids[call.ID] = true
-		calls = append(calls, contract.CommandCall{ID: call.ID, Command: contract.Command{Shell: parseShell(string(call.Function.Arguments))}})
+		calls = append(calls, contract.CommandCall{ID: call.ID, Command: contract.Command{Shell: parseShell(argumentText(call.Function.Arguments))}})
 	}
 	d.Calls, d.Content = calls, msg.Content
 	return d, nil
+}
+
+func argumentText(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	if raw[0] == '"' {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return s
+		}
+	}
+	return string(raw)
 }
 
 // Copy command text from the tool call. The terminal decides whether it works.

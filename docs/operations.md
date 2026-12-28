@@ -154,9 +154,7 @@ The start event includes the task, model ID, hash of the role and instruction
 text, limits, configured image and repository requests. Inventory records the
 resolved image, successful checkout revisions, tools and access gaps.
 Subsequent events include commands, prompt decisions, results, job updates,
-protocol rejections, model-request failures and model reports as applicable.
-A survived model-request failure is stored as `model_request_failed` with the
-underlying cause. That cause is not sent back to the model. A model response's
+protocol rejections and model reports as applicable. A model response's
 token count and provider cost are stored on the same event. In a batch of
 commands, both values appear only on the first command event.
 
@@ -189,8 +187,7 @@ same way when `error.code` or `choices[0].error.code` is one of those values.
 It retries a failed connection or truncated response the same way. It stops
 retrying if the provider sends `Retry-After` or the run expires. A failed
 model request does not end the investigation; the next turn tries again
-until the operator time or iteration limit. The saved run records the
-underlying failure cause on a `model_request_failed` event. The same cause
+until the operator time or iteration limit. The underlying failure cause
 is appended to the saved report, including when the run later completes. A positive
 `max_tokens` disables retries because the harness cannot verify usage for a
 failed request.
