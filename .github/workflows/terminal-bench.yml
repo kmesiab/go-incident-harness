@@ -1,57 +1,340 @@
-name: Check free model availability and Terminal-Bench baselines
+name: Terminal-Bench 2.1 free model evaluation
 on:
   push:
     branches: [benchmark/free-terminal-85f01b3]
 permissions: {}
 jobs:
-  models:
+  evaluate:
     runs-on: ubuntu-latest
-    steps:
-      - name: Check availability without inference
-        env:
-          MODEL_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-        run: |
-          test -n "$MODEL_KEY"
-          python3 - <<'PY'
-          import json,urllib.request
-          url='https://openrouter.ai/api/v1/models'
-          for m in json.load(urllib.request.urlopen(url))['data']:
-              if m['id'].endswith(':free') and float(m['pricing']['prompt'])==float(m['pricing']['completion'])==0:
-                  print("Free",m['id'],m['context_length'],'tools' in m.get('supported_parameters',[]))
-          PY
-  grade:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 125
     strategy:
       fail-fast: false
       matrix:
-        task: [fix-git, build-pmars, custom-memory-heap-crash, log-summary-date-ranges]
+        include:
+          - task: log-summary-date-ranges
+            digest: cbeb6ba905c2fec294f16cd5e16e3ea7f2e04d38ac2484d51a11de262aa7dc51
+            wd: /app
+            hash: c1d4516ad4ec2238209740eaf01291df9ab48b0028a3fc5df383c6f831453484
+            tests: 2
+            timeout: 15m
+          - task: custom-memory-heap-crash
+            digest: 1895d7d6240d5fb2ec774d6bfdd1057d170f8d199c15c582e4585d3c63802557
+            wd: /app
+            hash: 53c68ae14a3c3af9a97c40bfd9bdc30a5d98b37eaa2f69f763475745f70f108d
+            tests: 6
+            timeout: 30m
+          - task: fix-git
+            digest: 389b9c8247610c2c5be080b1ac00429007c2c69bf57f7f26c79f0f75ba2d5c74
+            wd: /app/personal-site
+            hash: f98174e47ba5ce040f6fad22ef3cbca4dd27b3192868ea5d082077222c3ec4e8
+            tests: 2
+            timeout: 15m
+          - task: build-pmars
+            digest: 57a82706f7491e0b2d1ff7e927e97ae5339892dd09c47ac43290b4ba1f5abc6f
+            wd: /app
+            hash: dd4a3aa762e6b3c09e67bd7f61d9b6afbe379dcd7297c2c0ebe2e9bd0082215e
+            tests: 4
+            timeout: 15m
     env:
       TASK: ${{ matrix.task }}
+      DIGEST: ${{ matrix.digest }}
+      DURATION: ${{ matrix.timeout }}
+      WD: ${{ matrix.wd }}
+      EXPECTED: ${{ matrix.hash }}
+      TESTS: ${{ matrix.tests }}
+      ORDER: current
+      MODEL: nvidia/nemotron-3.5-lightning:free
+      HARNESS: 85f01b390b925e65f004adf0485523f704b33946032d921cc59edfb6fae97021
       SOURCE: 12b7565679ce5006230b820666353673a133db93
     steps:
-      - name: Grade untouched image
+      - name: Check prerequisites
+        env:
+          MODEL_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          test -n "$MODEL_KEY" || { echo "OpenRouter credential unavailable"; exit 1; }
+      - name: Checkout pinned harness
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          git clone --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          git checkout --detach "$HARNESS"
+          test "$(git rev-parse HEAD)" = "$HARNESS"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Prepare pinned image, task and CLI
         run: |
           set -eo pipefail
-          git init -q
-          git fetch -q --depth=1 https://github.com/harbor-framework/terminal-bench-2-1.git "$SOURCE"
-          git checkout "$SOURCE" -- "tasks/$TASK/task.toml" "tasks/$TASK/instruction.md" "tasks/$TASK/tests"
-          cd "tasks/$TASK"
-          sha256sum instruction.md
-          tag=$(python3 -c 'import tomllib;print(tomllib.load(open("task.toml","rb"))["environment"]["docker_image"])')
-          docker pull "$tag" >pull.log
-          docker image inspect "$tag" --format 'Pinned {{index .RepoDigests 0}} {{.Config.WorkingDir}}'
-          docker run --rm --network none --entrypoint /bin/bash "$tag" -ec 'command -v bash && (command -v git || command -v apt-get)'
-          mkdir -p logs/verifier
-          docker create --name baseline --cpus 1 --memory 2048m --entrypoint /bin/bash "$tag" /tests/test.sh
-          docker cp tests baseline:/tests
-          docker cp logs baseline:/logs
-          timeout 1250 docker start -a baseline >grader.log 2>&1 || echo "Inspect baseline"
-          docker cp baseline:/logs/verifier/. .
-          python3 - <<'PY'
-          import json,pathlib
-          r=pathlib.Path('reward.txt').read_text().strip()
-          d=json.load(open('ctrf.json'))['results']['summary']
-          print('Baseline',d,'reward',r)
-          assert d['failed']>0 and d['passed']+d['failed']==d['tests'] and r=='0'
+          mkdir results shim upstream records
+          git -C upstream init -q
+          git -C upstream fetch --depth=1 https://github.com/harbor-framework/terminal-bench-2-1.git "$SOURCE"
+          test "$(git -C upstream rev-parse FETCH_HEAD)" = "$SOURCE"
+          git -C upstream show "FETCH_HEAD:tasks/$TASK/instruction.md" > results/instruction.md
+          echo "$EXPECTED  results/instruction.md" | sha256sum -c -
+          cp prompts/incident.md current.md
+          cp current.md results/incident.md
+          sha256sum current.md results/instruction.md
+          image="alexgshaw/$TASK@sha256:$DIGEST"
+          docker pull "$image" > pull.log & pull=$!
+          make build
+          wait "$pull"
+          docker image inspect "$image" --format '{{.Id}} {{.Config.WorkingDir}}'
+          test "$(docker image inspect "$image" --format '{{.Config.WorkingDir}}')" = "$WD"
+          docker network create incident-diagnostics
+          docker run --rm --network none --entrypoint /bin/bash "$image" -c 'test -d /app && command -v bash && (command -v git || command -v apt-get)'
+          cat >results/run.yaml <<YAML
+          version: 1
+          sentinel: auto
+          agent:
+            role: Senior DevOps Engineer
+            model: $MODEL
+            instructions: incident.md
+            endpoint: http://127.0.0.1:18372/chat/completions
+            allow_loopback_http: true
+            api_key_env: LOCAL_AUTH
+          environment:
+            image: $image
+            user: root
+            workspace: /workspace
+            shell: /bin/bash
+            network: incident-diagnostics
+            tools: []
+            packages: []
+          repositories: []
+          credentials: {}
+          permissions: {mode: read-only}
+          limits: {timeout: $DURATION, max_iterations: 1000, max_tokens: 0, max_output_bytes: 1048576}
+          storage: {driver: sqlite, path: ./data/runs.db}
+          output: {format: markdown, directory: ./reports}
+          YAML
+          bin/incident validate --config results/run.yaml
+          cp results/run.yaml results/instruction.md .
+          docker_path=$(command -v docker)
+          echo "DOCKER_BIN=$docker_path" >> "$GITHUB_ENV"
+          cat >shim/docker <<'SH'
+          #!/bin/bash
+          set -eu
+          if [[ "$1" == rm && "${!#}" == incident-* && "${!#}" != incident-probe-* ]]; then
+            "$DOCKER_BIN" commit --change "WORKDIR $WD" "${!#}" terminal-bench:result >snapshot.id || true
+          fi
+          exec "$DOCKER_BIN" "$@"
+          SH
+          chmod +x shim/docker
+          cat >budget.py <<'PY'
+          import os, json, time, urllib.request, urllib.error
+          from pathlib import Path
+          from decimal import Decimal
+          from http.server import BaseHTTPRequestHandler,HTTPServer
+
+          model=os.environ['MODEL']
+          auth='Bearer '+os.environ.pop('OPENROUTER_API_KEY')
+          local='Bearer '+os.environ.pop('LOCAL_AUTH')
+          root='https://openrouter.ai/api/v1/'
+          m=next(x for x in json.load(urllib.request.urlopen(root+'models'))['data'] if x['id']==model)
+          assert model.endswith(':free') and 'tools' in m['supported_parameters']
+          assert all(Decimal(m['pricing'].get(k) or 0)==0 for k in ('prompt','completion','request','input_cache_read','input_cache_write','internal_reasoning'))
+          print('Health',model,m['context_length'],'free, tools supported',flush=True)
+          seen=set()
+          class Meter(BaseHTTPRequestHandler):
+              def log_message(self,*args): pass
+              def do_POST(self):
+                  if self.headers.get('Authorization')!=local or self.path!='/chat/completions': return self.send_error(403)
+                  raw=self.rfile.read(int(self.headers['Content-Length']))
+                  req=json.loads(raw)
+                  if req.get('model')!=model or set(req)-{'model','messages','tools','tool_choice','parallel_tool_calls'}: return self.send_error(400)
+                  msg=req['messages']
+                  assert msg[0]['content'].startswith('You are a Senior DevOps Engineer.\n\n'+Path('results/incident.md').read_text())
+                  if json.loads(msg[1]['content'])['task']!=Path('results/instruction.md').read_text(): print('Health assignment differs after redaction',flush=True)
+                  req['provider']={'max_price':{'prompt':0,'completion':0,'request':0}}
+                  body=json.dumps(req,ensure_ascii=False).encode()
+                  row=dict(bytes=len(body),tool=0,repeat=0,history=0,job=0,tools=0,prior=0)
+                  for i,x in enumerate(msg[2:],2):
+                      n=len(json.dumps(x,ensure_ascii=False).encode())
+                      row['history']+=n
+                      if x['role']=='user': row['job']+=n
+                      if x['role']=='tool':
+                          row['tools']+=1
+                          row['tool']+=n
+                          key=(i,x['tool_call_id'])
+                          if key in seen:
+                              row['repeat']+=n
+                              row['prior']+=1
+                          seen.add(key)
+                  call=urllib.request.Request(root+'chat/completions',body,{'Content-Type':'application/json','Authorization':auth})
+                  started=time.monotonic()
+                  try:
+                      with urllib.request.urlopen(call,timeout=600) as resp: data=resp.read()
+                      result=json.loads(data)
+                      usage=result.get('usage') or {}
+                      if not result.get('choices') or usage.get('cost') is None or Decimal(str(usage['cost']))!=0:
+                          print('Provider missing choice or zero cost',result.get('error',{}).get('code'),flush=True)
+                          return self.send_error(502)
+                      row.update(model=result['model'],provider=result.get('provider'),tokens=usage['total_tokens'],prompt=usage.get('prompt_tokens'),completion=usage.get('completion_tokens'),cached=(usage.get('prompt_tokens_details') or {}).get('cached_tokens'),cost=usage['cost'],finish=result['choices'][0].get('finish_reason'),calls=len(result['choices'][0].get('message',{}).get('tool_calls') or []))
+                      self.send_response(200)
+                      self.send_header('Content-Type','application/json')
+                      self.send_header('Content-Length',str(len(data)))
+                      self.end_headers()
+                      self.wfile.write(data)
+                  except urllib.error.HTTPError as exc:
+                      err=exc.read().lower()
+                      reason=next((s for s in ['rate limit','no endpoints','data policy','provider returned','context length','not a valid model','tool choice','parallel_tool_calls','max_price','free model'] if s.encode() in err),'other')
+                      print('Provider HTTP',exc.code,reason,flush=True)
+                      row.update(error=exc.code)
+                      self.send_error(exc.code)
+                  except Exception as exc:
+                      print('Provider error',type(exc).__name__,flush=True)
+                      row.update(error=type(exc).__name__)
+                      self.send_error(502)
+                  finally:
+                      row['seconds']=round(time.monotonic()-started,3)
+                      with open('results/metrics.jsonl','a') as f: print(json.dumps(row),file=f)
+          server=HTTPServer(('127.0.0.1',18372),Meter)
+          Path('ready').touch()
+          server.serve_forever()
           PY
+          python3 -m py_compile budget.py
+      - name: Run CLI on the official assignment
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          set -eu
+          export LOCAL_AUTH=$(openssl rand -hex 32)
+          python3 budget.py & guard=$!
+          unset OPENROUTER_API_KEY
+          trap 'kill "$guard" || true' EXIT
+          for i in {1..90}; do
+            test -f ready && break
+            kill -0 "$guard" || exit 1
+            sleep 1
+          done
+          test -f ready
+          for label in $ORDER; do
+            echo "Evaluating $label on $TASK"
+            mkdir -p results
+            cp instruction.md run.yaml results/
+            cp "$label.md" results/incident.md
+            sha256sum results/incident.md
+            bin/incident validate --config results/run.yaml
+          python3 - <<'PY'
+          import os,pathlib,time,subprocess,json
+          task=pathlib.Path('results/instruction.md').read_text()
+          start=time.monotonic()
+          cmd=['bin/incident','run','--config','results/run.yaml','--task',task]
+          with open('results/cli.log','w') as log:
+              run=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT,env=dict(os.environ,PATH=os.getcwd()+'/shim:'+os.environ['PATH']))
+          duration=time.monotonic()-start
+          print('CLI exit',run.returncode,'elapsed',round(duration,2))
+          pathlib.Path('results/run.json').write_text(json.dumps(dict(elapsed=duration,exit=run.returncode,harness=os.environ['HARNESS'],source=os.environ['SOURCE'],image=os.environ['DIGEST'])))
+          PY
+            test -s snapshot.id
+            mv snapshot.id results/
+            mv results "records/$label"
+            test -z "$(docker ps -aq --filter label=incident.harness.worker=true)"
+          done
+      - name: Measure provider requests and CLI events
+        if: always()
+        run: |
+          test -d records/current || exit 0
+          python3 - <<'PY'
+          import json,os,pathlib,subprocess,collections,sqlite3,statistics
+          root=pathlib.Path('records/current')
+          run=json.loads((root/'run.json').read_text())
+          print('Trial',os.environ['TASK'],run['exit'],round(run['elapsed'],2))
+          calls=[json.loads(row) for row in (root/'metrics.jsonl').read_text().splitlines()] if (root/'metrics.jsonl').exists() else []
+          ok=[x for x in calls if x.get('tokens')]
+          print('Provider',len(ok),collections.Counter((x['model'],x['provider']) for x in ok),collections.Counter(x.get('error') for x in calls))
+          print('Totals',{k:sum(x.get(k) or 0 for x in ok) for k in ['tokens','prompt','completion','cached','cost','calls','bytes','history','tool','repeat','job']})
+          print('Timing',round(sum(x['seconds'] for x in calls),2),'max',max((x['seconds'] for x in calls),default=0))
+          if ok: print('Delivery','first and last prompt',ok[0]['prompt'],ok[-1]['prompt'],'finishes',collections.Counter(x['finish'] for x in ok))
+          db=sqlite3.connect(f'file:{root}/data/runs.db?mode=ro',uri=True)
+          runid,status,result=db.execute('SELECT id,status,result_json FROM runs').fetchone()
+          print('Record',runid,status)
+          with open(root/'events.jsonl','wb') as out:
+              subprocess.run(['bin/incident','replay','--config',str(root/'run.yaml'),'--run-id',runid],stdout=out,check=True)
+          ev=[json.loads(s) for s in (root/'events.jsonl').read_text().splitlines()]
+          print('Metrics',collections.Counter(x['kind'] for x in ev))
+          cmd=[e['command']['shell'] for e in ev if e['kind']=='command']
+          res=[e['result'] for e in ev if e['kind']=='result']
+          print('Metrics','exit',collections.Counter(e['exit_code'] for e in res),'truncated',sum(bool(e.get('truncated')) for e in res),'running',sum(bool(e.get('running')) for e in res),'command seconds',round(sum(e.get('duration_ns',0) for e in res)/1e9,3))
+          print('First explicit app path in command',next((i+1 for i,c in enumerate(cmd) if '/app' in c),None),'repeated commands',len(cmd)-len(set(cmd)),'workspace errors',sum('not a git repository' in x.get('stderr','') for x in res))
+          if result:
+              (root/'result.json').write_bytes(bytes(result))
+              report=json.loads(result)['report']
+              print('Record','report chars',len(report),'turns',json.loads(result)['iterations'])
+              if status!='complete':print('Failure',next((s for s in ('model endpoint rejected request','configured extra packages','mandatory Git baseline','model request failed','context deadline exceeded','model response exceeds','worker image','worker cleanup','docker run failed','token limit','iteration limit','network is unavailable','model provider','protocol') if s in report),'other'))
+          PY
+      - name: Run the official verifier on each snapshot
+        run: |
+          set -eo pipefail
+          git -C upstream checkout "$SOURCE" -- "tasks/$TASK/tests"
+          for label in $ORDER; do
+            echo "Grading $label"
+            mkdir -p "logs-$label/verifier"
+            docker create --name "graded-$label" --cpus 1 --memory 2048m --workdir "$WD" --entrypoint /bin/bash "$(cat records/$label/snapshot.id)" /tests/test.sh
+            docker cp "upstream/tasks/$TASK/tests" "graded-$label:/tests"
+            docker cp "logs-$label" "graded-$label:/logs"
+            timeout 1400 docker start -a "graded-$label" > "records/$label/grader.log" 2>&1 || echo "Check verifier status for $label"
+            docker cp "graded-$label:/logs/verifier/." "records/$label/"
+            docker rm -fv "graded-$label"
+          done
+          for label in $ORDER; do
+            echo "Result for $label"
+            ln -s "records/$label" results
+          python3 - <<'PY'
+          import json, os, pathlib
+          root=pathlib.Path('results')
+          data=json.loads((root/'ctrf.json').read_text())['results']['summary']
+          reward=(root/'reward.txt').read_text().strip()
+          print('Result',os.environ['TASK'],data,'reward',reward)
+          assert data['tests']==int(os.environ['TESTS'])
+          assert data['passed']+data['failed']==data['tests'] and reward in ('0','1')
+          PY
+            unlink results
+          done
+      - name: Seal transcript and verify cleanup
+        if: always()
+        run: |
+          set -eo pipefail
+          cat >receiver.pem <<'PEM'
+          -----BEGIN CERTIFICATE-----
+          MIIEGTCCAoGgAwIBAgIUUokyxgi5MKQYmSNV56jxzOMrN5swDQYJKoZIhvcNAQEL
+          BQAwHDEaMBgGA1UEAwwRQmVuY2htYXJrIHJlY29yZHMwHhcNMjYxMjI4MDAzMDIy
+          WhcNMjcwMTAyMDAzMDIyWjAcMRowGAYDVQQDDBFCZW5jaG1hcmsgcmVjb3JkczCC
+          AaIwDQYJKoZIhvcNAQEBBQADggGPADCCAYoCggGBAPrJ875ByanRx0pm5HlVD8fd
+          WOrXfUyUywCgYoM/l0PJueIwhupfM9Yij/KA1PSn678oWL06kmaARfvKNf3n3grd
+          59BNPzI6s7EOCGnSYRSPEtEk0LvLqK/gHiA/BRuQuNxaR+II6FPP8QeIcrQYk1jI
+          YTamNik7SI7aGjz4gALLW3jmBNmnO0/123RJBFJ8BbQNvXjym011Ox5VHqKcvPl5
+          gL1rvLZ1YINeARtbTUGLB5+hXu+DSDbWDoTnmoMwTOfEEPXoeDL4Ue7AaNf5kat5
+          9LQ71qCzu9W/uQrcVEBWK5P0g2j2cEJHPK1EUsQ4NrGtuEV8f8mVb7WgcPqj972c
+          dYSJuEBLWAyxnIyWDuPQHZrELpwUAZuod6Cy9tkq321z7oPH/6z035QKNKV2sh5y
+          TvYooGgDmC3DyWOaav+gXe7LVR3kGi2xtnJbC+IDCAwyUDzTLd7qCgP4c4UzJJ60
+          NgenPRXZJdNuhvAISMWEG+XjL1S40XCARwm5UYsurwIDAQABo1MwUTAdBgNVHQ4E
+          FgQUSYNhZFFKRv7a7RtTV4c+5WamCfMwHwYDVR0jBBgwFoAUSYNhZFFKRv7a7RtT
+          V4c+5WamCfMwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEA1Vin
+          i2CpIyAH/XFn9Ue5oHaipmZ9irCyMddPJOtvWj5bvI9QCVkRbrVUtI2aNmjbplR6
+          odqhTiCpIFmaS/kUQwTdFtKBFtUZnuf0rGUPh5W8tjdWy/ec7KsrZ8u/XCou+KV8
+          dHqcDESHsRj2kYOCFgpytYUXGT0AnwfgYDpm1mEd5sIIl9nc+ITX2Cpfdn8Q2S72
+          ZhILAnUFXyKnCkZUhBb7E2KYUEGu0RKc/0q2FYFvydtJbM/rrdV4azhEn9wIJD+O
+          Kkt3Zazv1iZZpIdSbAEc1FId0ieaVBl+p152+A4TNEZQeBRyY0zoXAa95nvk2/0I
+          BszEm+OpTyEZOypPSiGgqdDBkKQ61T7e3zNsNGj1++62b+0OWRnQiGSZ8kPbSXnW
+          CZHk/sTkDN8s0WNlpTX2UyFakSuK6mO/IGcs7e4pldL/EnIeOcyEhqfWZbgbkoBU
+          hK2JLbLrJn2vwnr6T7edxlBaC4Ij6VLTHAAqQfr4A3VBqPzeR2/rsu8k1eol
+          -----END CERTIFICATE-----
+          PEM
+          tar -czf - --exclude='*/data' records | openssl cms -encrypt -binary -aes-256-cbc -outform DER -out record.cms receiver.pem
+          sha256sum record.cms
+          test -z "$(docker ps -aq --filter label=incident.harness.worker=true)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: sealed-${{ matrix.task }}
+          path: record.cms
+          retention-days: 2
+          if-no-files-found: error
+      - name: Check CLI completion and grading
+        run: |
+          for label in $ORDER; do
+            cd "records/$label"
+            python3 -c "import json; assert json.load(open('run.json'))['exit']==0 and json.load(open('result.json'))['status']=='complete' and open('reward.txt').read().strip() in ('0','1')"
+            cd ../..
+          done
