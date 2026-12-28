@@ -116,7 +116,7 @@ for the supported settings.
 | Run lifecycle and storage | SQLite stores ordered events and final results. The [CLI recovery test](../cmd/incident/main_test.go) checks that a failed launch leaves a readable report and event log. | Restore a backup and verify the saved runs. |
 | Source and launch records | Start metadata includes the model, instruction hash, limits, configured image and repository requests. Inventory adds image and checkout IDs. The store hashes serialized events and results. | Check the recorded IDs against the deployed image and source revisions. |
 | Known incident across two repositories and a database | The first test used a simulated incident and failed. A live investigation remains unverified. | Verify deployed revision, schema, logs and diagnosis against ground truth. Include healthy and unavailable-source controls. |
-| Diagnosis metrics | [Two selected tasks](../benchmarks/README.md) passed on `865c816`. | Grade the merged revision separately. No full-suite score is established. |
+| Diagnosis metrics | [Three Terminal-Bench tasks](../benchmarks/README.md) measured changes to files on `643cc6b`. | Check the diagnosis and evidence against a known incident. |
 | Dynamic skill retrieval | Outside v1. | Establish the baseline before comparing retrieval strategies. |
 
 Keep the RFC open until the required tests pass. Get approval before using
