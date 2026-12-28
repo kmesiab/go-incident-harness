@@ -18,7 +18,6 @@ import (
 const maxResponseBytes = 2 << 20
 
 type Config struct {
-	HistoryTurns      int
 	Endpoint          string
 	Model             string
 	APIKey            string
@@ -61,7 +60,7 @@ var ErrResponseBlocked = errors.New("model response was blocked")
 var ErrUpstream = errors.New("model provider reported a failure")
 
 func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decision, error) {
-	body, err := buildRequest(c.cfg.Model, in, c.cfg.HistoryTurns)
+	body, err := buildRequest(c.cfg.Model, in)
 	if err != nil {
 		return contract.Decision{}, err
 	}

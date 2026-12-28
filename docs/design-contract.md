@@ -44,8 +44,8 @@ in the diff as well. Use concrete types except at dependency boundaries.
   data to the configured shell without reinterpreting or rewriting it.
   Grouped calls run in order and receive matching results. Long-running
   commands return control without being killed by the observation window.
-  Record completed captures before removal. Keep complete batches in model requests and all results in SQLite.
-  Deliver new job updates even if the original command has left the history window.
+  Record completed captures before removal. Include all previous commands,
+  results and job updates in each model request.
 - Optional workstation software is an ordinary CLI supplied by the selected
   image or approved packages. The harness has no vendor-specific startup,
   protocol, or prompt injection for those tools. Harness-owned implementation

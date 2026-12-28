@@ -51,7 +51,6 @@ type Environment struct {
 }
 
 type Limits struct {
-	HistoryTurns   int `yaml:"history_turns"`
 	Timeout        time.Duration
 	MaxIterations  int `yaml:"max_iterations"`
 	MaxTokens      int `yaml:"max_tokens"`
@@ -172,12 +171,11 @@ func (c *Config) validate() error {
 		return errors.New("agent.model, agent.instructions and a valid agent.api_key_env are required")
 	case c.Output.Format != "markdown" || c.Output.Directory == "":
 		return errors.New("markdown output directory required")
-	case l.HistoryTurns < 0 || l.Timeout <= 0 || l.MaxIterations < 1 || l.MaxTokens < 0:
-		return errors.New("invalid timeout, history, iteration or token limit")
+	case l.Timeout <= 0 || l.MaxIterations < 1 || l.MaxTokens < 0:
+		return errors.New("invalid timeout, iteration or token limit")
 	case !contract.ValidEndpoint(a.Endpoint, a.AllowLoopbackHTTP):
 		return errors.New("invalid agent.endpoint: set both endpoint and api_key_env for a custom provider")
 	}
-	l.HistoryTurns = cmp.Or(l.HistoryTurns, 12)
 	_, err := c.resolveWorkerSpec(nil)
 	return err
 }

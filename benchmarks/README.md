@@ -125,8 +125,7 @@ The worker started in `/app` without building a new image.
 
 Overhead is the time between the command and result events minus the
 command’s runtime in the worker. The model issued different commands in
-each run. The second run used more tokens. It ended after 12 command
-batches, so the history limit never removed an earlier batch.
+each run. The second run used more tokens.
 
 An [earlier attempt](https://github.com/kmesiab/go-incident-harness/actions/runs/52202770139/job/161428174711)
 stopped before inference because Docker omitted the optional `Volumes`

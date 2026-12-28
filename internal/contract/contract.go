@@ -166,7 +166,6 @@ type Model interface {
 }
 
 type RunMetadata struct {
-	HistoryTurns               int                  `json:"history_turns,omitempty"`
 	ModelID                    string               `json:"model_id,omitempty"`
 	OperatorInstructionsSHA256 string               `json:"operator_instructions_sha256,omitempty"`
 	Timeout                    time.Duration        `json:"timeout_ns,omitempty"`

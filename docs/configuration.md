@@ -107,7 +107,6 @@ Operators issue, renew and revoke credentials outside the harness.
 | `sentinel` | Defaults to `auto`. Choose `prompt` to review each model command before execution. |
 | `limits.timeout` | Required positive Go duration such as `10m`. Includes worker provisioning and investigation. Cleanup has separate deadlines. |
 | `limits.max_iterations` | Required positive number of model turns. One turn can request multiple commands. |
-| `limits.history_turns` | Number of recent command batches sent with each request. Omitted or zero selects 12. Set it to `max_iterations` to send the entire history. SQLite keeps all events. |
 | `limits.max_tokens` | Optional cumulative provider token cutoff. Omitted or zero disables it. A positive limit requires positive usage on each response. |
 | `limits.max_output_bytes` | Combined model-facing stdout and stderr budget per result. Omitted or zero selects 262,144 bytes. Negative values are invalid. |
 
