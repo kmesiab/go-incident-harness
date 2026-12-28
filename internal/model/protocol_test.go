@@ -33,6 +33,7 @@ func TestUsageCost(t *testing.T) {
 		t.Fatalf("negative cost: %+v", d)
 	}
 }
+
 func TestExactShell(t *testing.T) {
 	const command = "cd /tmp && printf 'a\\nb' | sort"
 	for _, key := range []string{"shell", "command"} {
@@ -46,6 +47,7 @@ func TestExactShell(t *testing.T) {
 		}
 	}
 }
+
 func TestFullCommandHistory(t *testing.T) {
 	in := c.Input{Inventory: c.Inventory{Workspace: "/app"}}
 	for batch := 1; batch <= 30; batch++ {
