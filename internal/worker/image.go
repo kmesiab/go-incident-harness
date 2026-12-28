@@ -17,7 +17,7 @@ import (
 var imageID = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 func inspectWorkerImage(ctx context.Context, image string) (string, string, error) {
-	const format = "{{if .Config.Volumes}}volumes{{else}}{{.Id}} {{json .Config.WorkingDir}}{{end}}"
+	const format = `{{if index .Config "Volumes"}}volumes{{else}}{{.Id}} {{json (index .Config "WorkingDir")}}{{end}}`
 	info, err := checked(ctx, nil, "image", "inspect", "--format", format, image)
 	if info == "volumes" {
 		return "", "", errors.New("worker image must not declare persistent volumes")
