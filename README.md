@@ -7,6 +7,65 @@ commands, examines their output and writes a root cause analysis. The Go CLI
 runs on the host, calls the model through OpenRouter by default, and records
 the investigation in SQLite. Only the workstation runs in Docker.
 
+## Why a thin harness?
+
+Our premise is that a capable model already knows how to investigate a
+problem at a Linux terminal. Give it a clear assignment, the right tools
+and access to the evidence. **Let the model decide what to try next.**
+
+Suppose a report says the longest request took 9 ms, but one request took
+100 ms. A DevOps engineer with the script can test how it sorts the values.
+A reverse engineer with only the compiled program can inspect how it
+compares them. If the comparison is correct, either engineer might ask
+whether the 100 ms request ever made it into the input.
+
+That change of direction is why we keep the investigation strategy out of
+the harness. The model can follow the evidence without waiting for a
+developer to anticipate each possible explanation.
+
+### Two personas, one terminal interface
+
+We [added the reverse engineer](https://github.com/kmesiab/go-incident-harness/pull/9)
+without changing a line of Go. Both personas use `incident run`. The
+operator describes the job and equips the workstation in YAML.
+
+| Setting | [Incident response](harness.example.yaml) | [Reverse engineering](personas/reverse-engineer.yaml) |
+| --- | --- | --- |
+| `agent.role` | Senior DevOps Engineer | Reverse Engineer |
+| `agent.instructions` | [Reproduce the problem and test a fix](prompts/incident.md) | [Inspect the binary and cross-check the findings](prompts/reverse-engineer.md) |
+| `environment.image` | `incident-worker:local` | `incident-worker:ghidra` |
+| `environment.tools` | No extra probes | Check for `analyzeHeadless`, `ghidra-analyze`, `java` and `file` |
+
+The image supplies the software. The harness checks for the listed
+executables and gives the model one tool, `command`, with a single
+`shell` argument. The model invokes Ghidra through the same interface it
+uses for `sort`. The Ghidra skill is ordinary text in the instructions.
+You can change `agent.model` independently of the persona.
+
+### Who decides what?
+
+**The operator sets the boundaries.** You choose the repositories,
+credentials and network available to the worker. You set time and iteration
+limits, choose whether to cap token usage and decide whether to review
+each command before it runs.
+
+**The harness runs and records the work.** It provisions the worker,
+applies the approval rules and run limits, and returns command output and
+exit status. It flags truncated output and carries the command history,
+results and job updates into subsequent model requests. It records
+redacted events in SQLite and cleans up the worker when the run ends.
+
+**The model owns the investigation.** It chooses what to test, interprets
+the results and decides when it has enough evidence to answer. Its report
+should explain what it found, how it checked its conclusion and what
+remains uncertain.
+
+When adding a capability, ask what an engineer would need at the terminal.
+Put domain knowledge in the instructions and software in the worker.
+Reserve changes to the [harness](docs/design-contract.md) for work shared
+across roles, such as tracking a long-running command or recovering a
+report after an interrupted run.
+
 ## First investigation
 
 A script reports that the longest request took 9 ms, even though one request
