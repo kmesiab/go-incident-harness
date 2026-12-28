@@ -181,10 +181,12 @@ check [worker cleanup](security.md#recovery).
 
 ## Model requests
 
-With no token limit, the harness retries HTTP 502, 503 and 504 after one
-second and then two seconds. It stops if the provider sends `Retry-After`,
-the run expires or the connection fails. A positive `max_tokens` disables
-retries because the harness cannot verify usage for a failed request.
+With no token limit, the harness retries HTTP 408, 429, 502, 503 and 504
+after one second and then two seconds. It retries an HTTP 200 response the
+same way when `error.code` or `choices[0].error.code` is one of those values.
+It stops if the provider sends `Retry-After`, the run expires or the
+connection fails. A positive `max_tokens` disables retries because the
+harness cannot verify usage for a failed request.
 
 The report flags requests with unconfirmed usage. The token total only
 includes usage the provider returned before the request ended. Check the

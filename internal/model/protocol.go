@@ -82,13 +82,18 @@ func buildRequest(model string, in contract.Input) (request, error) {
 	return request{model, messages, []toolCall{command}, "auto", true}, nil
 }
 
+type apiError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
 type choice struct {
-	FinishReason string  `json:"finish_reason"`
-	Message      message `json:"message"`
+	FinishReason string    `json:"finish_reason"`
+	Message      message   `json:"message"`
+	Error        *apiError `json:"error,omitempty"`
 }
 type response struct {
 	Choices json.RawMessage
-	Error   json.RawMessage
+	Error   *apiError
 	Usage   struct {
 		TotalTokens int             `json:"total_tokens"`
 		Cost        json.RawMessage `json:"cost"`
@@ -107,7 +112,7 @@ func decodeResponse(raw []byte) (contract.Decision, error) {
 	// Report actual usage, including on malformed responses. The engine owns
 	// cumulative budget acceptance and decides whether unknown usage is allowed.
 	d := contract.Decision{Tokens: max(0, out.Usage.TotalTokens), Cost: contract.ParseUSD(out.Usage.Cost)}
-	if hasPayload(out.Error) {
+	if out.Error != nil {
 		return d, ErrUpstream
 	}
 	var choices []choice
@@ -121,10 +126,11 @@ func decodeResponse(raw []byte) (contract.Decision, error) {
 	if hasPayload(msg.Refusal) || choices[0].FinishReason == "content_filter" {
 		return d, ErrResponseBlocked
 	}
+	if choices[0].Error != nil || choices[0].FinishReason == "error" {
+		return d, ErrUpstream
+	}
 
 	switch choices[0].FinishReason {
-	case "error":
-		return d, ErrUpstream
 	case "length":
 		d.Diagnostic = msg.Content
 		return d, protocolError("finish_length")
