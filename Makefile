@@ -51,10 +51,11 @@ ghidra-inventory: ghidra-image
 	GHIDRA_IMAGE="$(GHIDRA_IMAGE)" DOCKER="$(DOCKER)" "$(CURDIR)/worker/ghidra/test-wrapper.sh"
 
 .PHONY: thin verify
-# Count every physical Go line including tests, tags, comments and local additions.
+# Count every physical production Go line, excluding *_test.go files.
+# Comments, blank lines, tags and local additions in those files still count.
 thin:
-	@find . -name .git -prune -o -name '*.go' -type f -exec awk 'END {print NR}' {} + | \
-		awk '{total+=$$1} END {print total " / 3237 Go lines"; exit (total==0 || total>3237)}'
+	@find . -name .git -prune -o -name '*.go' ! -name '*_test.go' -type f -exec awk 'END {print NR}' {} + | \
+		awk '{total+=$$1} END {print total " / 3000 production Go lines (tests excluded)"; exit (total==0 || total>3000)}'
 	@$(GO) list -f '{{.ImportPath}} {{join .Imports " "}}' ./... | awk -f .github/dependencies.awk
 
 verify: check
