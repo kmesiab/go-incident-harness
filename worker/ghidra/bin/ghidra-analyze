@@ -41,6 +41,31 @@ Built-in scripts:
 EOF
 }
 
+fail() {
+	echo "ghidra-analyze: $*" >&2
+	exit 1
+}
+
+expected_outputs() {
+	local script="$1"
+	case "$script" in
+		ExportAll.java)
+			printf '%s\n' \
+				"${PROGRAM_NAME}_summary.txt" \
+				"${PROGRAM_NAME}_decompiled.c" \
+				"${PROGRAM_NAME}_functions.json" \
+				"${PROGRAM_NAME}_strings.json" \
+				"${PROGRAM_NAME}_symbols.json" \
+				"${PROGRAM_NAME}_calls.json"
+			;;
+		ExportDecompiled.java) printf '%s\n' "${PROGRAM_NAME}_decompiled.c" ;;
+		ExportFunctions.java) printf '%s\n' "${PROGRAM_NAME}_functions.json" ;;
+		ExportStrings.java) printf '%s\n' "${PROGRAM_NAME}_strings.json" ;;
+		ExportSymbols.java) printf '%s\n' "${PROGRAM_NAME}_symbols.json" ;;
+		ExportCalls.java) printf '%s\n' "${PROGRAM_NAME}_calls.json" ;;
+	esac
+}
+
 OUTPUT_DIR="."
 SCRIPTS=()
 PROCESSOR=""
@@ -86,6 +111,8 @@ fi
 
 mkdir -p "$OUTPUT_DIR" "$PROJECT_DIR"
 PROJECT_NAME="ghidra_$(basename "$BINARY" | tr -c 'A-Za-z0-9._-' '_')_$$"
+PROGRAM_NAME="$(basename "$BINARY" | sed 's/[^A-Za-z0-9._-]/_/g')"
+LOG_FILE="$OUTPUT_DIR/ghidra_analysis.log"
 
 CMD=("$ANALYZE_HEADLESS" "$PROJECT_DIR" "$PROJECT_NAME" -import "$BINARY" -scriptPath "$BUILTIN_SCRIPTS")
 for script in "${SCRIPTS[@]}"; do
@@ -96,9 +123,32 @@ done
 [[ -n "$NO_ANALYSIS" ]] && CMD+=("$NO_ANALYSIS")
 [[ -n "$TIMEOUT" ]] && CMD+=(-analysisTimeoutPerFile "$TIMEOUT")
 [[ "$KEEP_PROJECT" == true ]] || CMD+=(-deleteProject)
-CMD+=(-log "$OUTPUT_DIR/ghidra_analysis.log")
+CMD+=(-log "$LOG_FILE")
 
 export GHIDRA_OUTPUT_DIR="$OUTPUT_DIR"
+set +e
 "${CMD[@]}"
+HEADLESS_STATUS=$?
+set -e
+
+if [[ "$HEADLESS_STATUS" -ne 0 ]]; then
+	fail "analyzeHeadless exited $HEADLESS_STATUS"
+fi
+if [[ ! -f "$LOG_FILE" ]]; then
+	fail "analyzeHeadless did not write $LOG_FILE"
+fi
+if grep -Eq 'REPORT SCRIPT ERROR|Abort due to Headless analyzer error' "$LOG_FILE"; then
+	fail "a requested post-script failed; see $LOG_FILE"
+fi
+
+for script in "${SCRIPTS[@]}"; do
+	while IFS= read -r name; do
+		[[ -n "$name" ]] || continue
+		if [[ ! -s "$OUTPUT_DIR/$name" ]]; then
+			fail "requested script $script did not produce $OUTPUT_DIR/$name"
+		fi
+	done < <(expected_outputs "$script")
+done
+
 echo "Analysis complete. Output files in: $OUTPUT_DIR"
 ls -la "$OUTPUT_DIR"
