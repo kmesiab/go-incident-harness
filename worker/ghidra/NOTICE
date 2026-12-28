@@ -1,0 +1,8 @@
+The Ghidra headless helper scripts in this directory are adapted from the
+Apache-2.0 Ghidra skill in https://github.com/mitsuhiko/agent-stuff.
+
+Ghidra itself is the public release from
+https://github.com/NationalSecurityAgency/ghidra and is installed in the
+optional incident-worker Ghidra image. These helpers only wrap
+analyzeHeadless and export recovered functions, strings, symbols,
+decompilation and call graphs for binaries the operator supplies.

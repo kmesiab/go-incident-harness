@@ -8,3 +8,10 @@ worker/**
 worker/playwright/**
 !worker/playwright/package.json
 !worker/playwright/package-lock.json
+!worker/ghidra/
+worker/ghidra/**
+!worker/ghidra/NOTICE
+!worker/ghidra/bin/
+!worker/ghidra/bin/**
+!worker/ghidra/ghidra_scripts/
+!worker/ghidra/ghidra_scripts/**

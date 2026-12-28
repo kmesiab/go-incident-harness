@@ -115,6 +115,7 @@ review [worker permissions](docs/security.md#worker-permissions) and
 | Task | Guide |
 | --- | --- |
 | Set the model, limits, worker image, repositories and credentials | [Configuration reference](docs/configuration.md) |
+| Launch the reverse-engineer persona with Ghidra | [Reverse-engineer persona](docs/operations.md#reverse-engineer-persona) |
 | Supply an event, inspect a job or recover a report | [Operations](docs/operations.md) |
 | Review what the host, worker and provider can see | [Security](docs/security.md) |
 
