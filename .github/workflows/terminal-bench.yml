@@ -1,4 +1,4 @@
-name: Terminal-Bench 2.1 free model evaluation
+name: Terminal-Bench 2.1 free endpoint retry experiment
 on:
   push:
     branches: [benchmark/free-terminal-85f01b3]
@@ -11,24 +11,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - task: log-summary-date-ranges
-            digest: cbeb6ba905c2fec294f16cd5e16e3ea7f2e04d38ac2484d51a11de262aa7dc51
-            wd: /app
-            hash: c1d4516ad4ec2238209740eaf01291df9ab48b0028a3fc5df383c6f831453484
-            tests: 2
-            timeout: 15m
           - task: custom-memory-heap-crash
             digest: 1895d7d6240d5fb2ec774d6bfdd1057d170f8d199c15c582e4585d3c63802557
             wd: /app
             hash: 53c68ae14a3c3af9a97c40bfd9bdc30a5d98b37eaa2f69f763475745f70f108d
             tests: 6
             timeout: 30m
-          - task: fix-git
-            digest: 389b9c8247610c2c5be080b1ac00429007c2c69bf57f7f26c79f0f75ba2d5c74
-            wd: /app/personal-site
-            hash: f98174e47ba5ce040f6fad22ef3cbca4dd27b3192868ea5d082077222c3ec4e8
-            tests: 2
-            timeout: 15m
           - task: build-pmars
             digest: 57a82706f7491e0b2d1ff7e927e97ae5339892dd09c47ac43290b4ba1f5abc6f
             wd: /app
@@ -163,7 +151,17 @@ jobs:
                   call=urllib.request.Request(root+'chat/completions',body,{'Content-Type':'application/json','Authorization':auth})
                   started=time.monotonic()
                   try:
-                      with urllib.request.urlopen(call,timeout=600) as resp: data=resp.read()
+                      row['retries']=[]
+                      for n in range(3):
+                          try:
+                              with urllib.request.urlopen(call,timeout=600) as resp: data=resp.read()
+                              break
+                          except urllib.error.HTTPError as transient:
+                              if transient.code not in (502,503,504) or n==2: raise
+                              row['retries'].append(transient.code)
+                              print('Provider retry',transient.code,n+1,flush=True)
+                              transient.close()
+                              time.sleep(2**(n+1))
                       result=json.loads(data)
                       usage=result.get('usage') or {}
                       if not result.get('choices') or usage.get('cost') is None or Decimal(str(usage['cost']))!=0:
@@ -243,6 +241,7 @@ jobs:
           calls=[json.loads(row) for row in (root/'metrics.jsonl').read_text().splitlines()] if (root/'metrics.jsonl').exists() else []
           ok=[x for x in calls if x.get('tokens')]
           print('Provider',len(ok),collections.Counter((x['model'],x['provider']) for x in ok),collections.Counter(x.get('error') for x in calls))
+          print('Provider recovered requests',sum(bool(x.get('retries')) for x in ok))
           print('Totals',{k:sum(x.get(k) or 0 for x in ok) for k in ['tokens','prompt','completion','cached','cost','calls','bytes','history','tool','repeat','job']})
           print('Timing',round(sum(x['seconds'] for x in calls),2),'max',max((x['seconds'] for x in calls),default=0))
           if ok: print('Delivery','first and last prompt',ok[0]['prompt'],ok[-1]['prompt'],'finishes',collections.Counter(x['finish'] for x in ok))
