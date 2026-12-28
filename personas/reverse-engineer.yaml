@@ -1,0 +1,28 @@
+version: 1
+sentinel: auto
+agent:
+  role: Reverse Engineer
+  model: openai/gpt-6.3-astra
+  instructions: ../prompts/reverse-engineer.md
+environment:
+  image: incident-worker:ghidra
+  user: root
+  workspace: /workspace
+  shell: /bin/bash
+  network: none
+  packages: []
+  tools: [analyzeHeadless, ghidra-analyze, java, file]
+repositories: []
+credentials: {}
+permissions:
+  mode: read-only
+limits:
+  timeout: 30m
+  max_iterations: 50
+  max_output_bytes: 262144
+storage:
+  driver: sqlite
+  path: ../data/runs.db
+output:
+  format: markdown
+  directory: ../reports

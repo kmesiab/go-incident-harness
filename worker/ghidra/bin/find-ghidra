@@ -1,0 +1,23 @@
+#!/bin/bash
+# Locate Ghidra's analyzeHeadless. Adapted for the incident-worker Ghidra image.
+set -euo pipefail
+
+if [[ -n "${GHIDRA_HOME:-}" && -x "${GHIDRA_HOME}/support/analyzeHeadless" ]]; then
+	printf '%s\n' "${GHIDRA_HOME}/support/analyzeHeadless"
+	exit 0
+fi
+
+if command -v analyzeHeadless >/dev/null 2>&1; then
+	command -v analyzeHeadless
+	exit 0
+fi
+
+for candidate in /opt/ghidra/support/analyzeHeadless /usr/local/ghidra/support/analyzeHeadless; do
+	if [[ -x "$candidate" ]]; then
+		printf '%s\n' "$candidate"
+		exit 0
+	fi
+done
+
+echo "analyzeHeadless not found; set GHIDRA_HOME to the Ghidra installation" >&2
+exit 1

@@ -1,0 +1,104 @@
+#!/bin/bash
+# Thin wrapper around Ghidra analyzeHeadless for operator-supplied binaries.
+# Adapted from the public Ghidra headless workflow for any model using a shell.
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [[ -L "$SOURCE" ]]; do
+	DIR="$(cd "$(dirname "$SOURCE")" && pwd)"
+	SOURCE="$(readlink "$SOURCE")"
+	[[ "$SOURCE" == /* ]] || SOURCE="$DIR/$SOURCE"
+done
+SCRIPT_DIR="$(cd "$(dirname "$SOURCE")" && pwd)"
+ANALYZE_HEADLESS="$("$SCRIPT_DIR/find-ghidra")"
+BUILTIN_SCRIPTS="$(cd "$SCRIPT_DIR/../ghidra_scripts" && pwd)"
+
+usage() {
+	cat <<'EOF'
+Usage: ghidra-analyze [options] <binary>
+
+Import an operator-supplied binary with Ghidra analyzeHeadless and optionally
+run export scripts. Output stays in the worker filesystem.
+
+Options:
+  -o, --output <dir>       Directory for logs and script output (default: .)
+  -s, --script <name>      Post-analysis script; may be repeated
+  -p, --processor <id>     Processor ID, for example x86:LE:64:default
+  -c, --cspec <id>         Compiler spec, for example gcc
+      --no-analysis        Skip auto-analysis
+      --timeout <seconds>  Per-file analysis timeout
+      --keep-project       Keep the Ghidra project after analysis
+      --project-dir <dir>  Project directory (default: /tmp)
+  -h, --help               Show this help
+
+Built-in scripts:
+  ExportAll.java         Summary, decompilation, functions, strings, symbols, calls
+  ExportDecompiled.java  Decompiled C for recovered functions
+  ExportFunctions.java   Function list with signatures and call relationships
+  ExportStrings.java     Recovered strings and addresses
+  ExportSymbols.java     Imports, exports and other symbols
+  ExportCalls.java       Function call graph
+EOF
+}
+
+OUTPUT_DIR="."
+SCRIPTS=()
+PROCESSOR=""
+CSPEC=""
+NO_ANALYSIS=""
+TIMEOUT=""
+KEEP_PROJECT=false
+PROJECT_DIR="/tmp"
+BINARY=""
+
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		-o|--output) OUTPUT_DIR="$2"; shift 2 ;;
+		-s|--script) SCRIPTS+=("$2"); shift 2 ;;
+		-p|--processor) PROCESSOR="$2"; shift 2 ;;
+		-c|--cspec) CSPEC="$2"; shift 2 ;;
+		--no-analysis) NO_ANALYSIS="-noanalysis"; shift ;;
+		--timeout) TIMEOUT="$2"; shift 2 ;;
+		--keep-project) KEEP_PROJECT=true; shift ;;
+		--project-dir) PROJECT_DIR="$2"; shift 2 ;;
+		-h|--help) usage; exit 0 ;;
+		-*) echo "unknown option: $1" >&2; usage >&2; exit 1 ;;
+		*)
+			if [[ -n "$BINARY" ]]; then
+				echo "unexpected argument: $1" >&2
+				exit 1
+			fi
+			BINARY="$1"
+			shift
+			;;
+	esac
+done
+
+if [[ -z "$BINARY" ]]; then
+	echo "binary path required" >&2
+	usage >&2
+	exit 1
+fi
+if [[ ! -f "$BINARY" ]]; then
+	echo "binary not found: $BINARY" >&2
+	exit 1
+fi
+
+mkdir -p "$OUTPUT_DIR" "$PROJECT_DIR"
+PROJECT_NAME="ghidra_$(basename "$BINARY" | tr -c 'A-Za-z0-9._-' '_')_$$"
+
+CMD=("$ANALYZE_HEADLESS" "$PROJECT_DIR" "$PROJECT_NAME" -import "$BINARY" -scriptPath "$BUILTIN_SCRIPTS")
+for script in "${SCRIPTS[@]}"; do
+	CMD+=(-postScript "$script")
+done
+[[ -n "$PROCESSOR" ]] && CMD+=(-processor "$PROCESSOR")
+[[ -n "$CSPEC" ]] && CMD+=(-cspec "$CSPEC")
+[[ -n "$NO_ANALYSIS" ]] && CMD+=("$NO_ANALYSIS")
+[[ -n "$TIMEOUT" ]] && CMD+=(-analysisTimeoutPerFile "$TIMEOUT")
+[[ "$KEEP_PROJECT" == true ]] || CMD+=(-deleteProject)
+CMD+=(-log "$OUTPUT_DIR/ghidra_analysis.log")
+
+export GHIDRA_OUTPUT_DIR="$OUTPUT_DIR"
+"${CMD[@]}"
+echo "Analysis complete. Output files in: $OUTPUT_DIR"
+ls -la "$OUTPUT_DIR"

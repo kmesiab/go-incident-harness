@@ -10,8 +10,8 @@ file. The CLI resolves `--config` and `--event` from the caller's directory.
 | Field | Behavior |
 | --- | --- |
 | `agent.model` | Required provider model ID. The example selects `openai/gpt-4.1-mini` through OpenRouter. |
-| `agent.role` | Defaults to `Senior DevOps Engineer`. The CLI prepends the role to the instructions. |
-| `agent.instructions` | Required path to a nonempty prompt. The example uses [prompts/incident.md](../prompts/incident.md). |
+| `agent.role` | Defaults to `Senior DevOps Engineer`. The CLI prepends the role to the instructions. Set this to launch another persona, such as `Reverse Engineer`. |
+| `agent.instructions` | Required path to a nonempty prompt. The example uses [prompts/incident.md](../prompts/incident.md). The reverse-engineer persona uses [prompts/reverse-engineer.md](../prompts/reverse-engineer.md). |
 | `agent.endpoint` | Defaults to `https://openrouter.ai/api/v1/chat/completions`. Supply the full Chat Completions URL. |
 | `agent.api_key_env` | Name of the host variable holding the model key. Defaults to `OPENROUTER_API_KEY`. |
 | `agent.allow_loopback_http` | Defaults to false. Setting true permits HTTP for a literal loopback IP, as used by the integration test. |

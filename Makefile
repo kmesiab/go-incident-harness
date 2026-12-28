@@ -2,6 +2,7 @@ GO ?= go
 DOCKER ?= docker
 IMAGE ?= incident-worker:local
 BROWSER_IMAGE ?= incident-worker:browser
+GHIDRA_IMAGE ?= incident-worker:ghidra
 
 .PHONY: build test vet race check worker-image browser-image integration
 build:
@@ -14,7 +15,7 @@ vet:
 race:
 	$(GO) test -race ./...
 check: thin fmt-check vet race build
-	@for cfg in harness.example.yaml benchmarks/weird-earth/*.yaml; do bin/incident validate --config "$$cfg" || exit 1; done
+	@for cfg in harness.example.yaml benchmarks/weird-earth/*.yaml personas/*.yaml; do bin/incident validate --config "$$cfg" || exit 1; done
 worker-image:
 	"$(DOCKER)" build -t $(IMAGE) .
 browser-image:
@@ -41,6 +42,12 @@ enterprise-image:
 	"$(DOCKER)" build --target enterprise -t incident-worker:enterprise .
 enterprise-inventory: enterprise-image
 	"$(DOCKER)" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /workspace:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 --tmpfs /tmp:rw,nosuid,nodev --entrypoint /bin/bash incident-worker:enterprise -ec 'test "$$(id -u)" = 10001; for tool in git gh aws az terraform mongosh psql python3 curl jq rg; do command -v "$$tool"; done; az version; terraform version; mongosh --version'
+
+.PHONY: ghidra-image ghidra-inventory
+ghidra-image:
+	"$(DOCKER)" build --target ghidra -t $(GHIDRA_IMAGE) .
+ghidra-inventory: ghidra-image
+	"$(DOCKER)" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /workspace:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 --tmpfs /tmp:rw,nosuid,nodev --entrypoint /bin/bash $(GHIDRA_IMAGE) -ec 'test "$$(id -u)" = 10001; for tool in analyzeHeadless ghidra-analyze find-ghidra java file objdump readelf; do command -v "$$tool"; done; java -version; find-ghidra; ghidra-analyze --help >/dev/null'
 
 .PHONY: thin verify
 # Count every physical Go line including tests, tags, comments and local additions.

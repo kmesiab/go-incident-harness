@@ -20,6 +20,12 @@ provision a dedicated Docker network and enforce DNS and egress restrictions
 outside the harness. Block access to metadata services and unrelated systems.
 Selecting a network name alone does not enforce destination restrictions.
 
+The optional Ghidra image adds a local analyzer for binaries the operator
+supplies. Treat those binaries and Ghidra's output as untrusted. The
+reverse-engineer launch files keep `network: none`. The worker sees image
+contents and configured checkouts. Review whether a sample should run
+before approving commands.
+
 ## Worker permissions
 
 The example explicitly selects `root` and `sentinel: auto`. Review both before

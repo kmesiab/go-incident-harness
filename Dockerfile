@@ -75,5 +75,51 @@ RUN test "$(dpkg --print-architecture)" = amd64 \
     && for tool in az terraform mongosh; do command -v "$tool" || exit 1; done
 USER 10001:10001
 
+# Optional Ghidra workstation for the reverse-engineer persona.
+# docker build --target ghidra -t incident-worker:ghidra .
+# Ghidra 12.2 requires JDK 25. The public zip and Temurin tarball are pinned
+# by SHA-256. The harness treats analyzeHeadless as an ordinary CLI tool.
+FROM base AS ghidra
+USER root
+RUN test "$(dpkg --print-architecture)" = amd64 \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends unzip file binutils \
+    && rm -rf /var/lib/apt/lists/*
+ARG GHIDRA_VERSION=12.2
+ARG GHIDRA_ZIP=ghidra_12.2_PUBLIC_20261016.zip
+ARG GHIDRA_SHA256=2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67
+ARG GHIDRA_URL=https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip
+ARG JDK_TGZ=OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz
+ARG JDK_SHA256=760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0
+ARG JDK_URL=https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz
+RUN curl -fsSL --retry 3 "$JDK_URL" -o /tmp/jdk.tgz \
+    && echo "$JDK_SHA256  /tmp/jdk.tgz" | sha256sum -c - \
+    && mkdir -p /opt/jdk \
+    && tar -xzf /tmp/jdk.tgz -C /opt/jdk --strip-components=1 \
+    && rm /tmp/jdk.tgz \
+    && curl -fsSL --retry 3 "$GHIDRA_URL" -o /tmp/ghidra.zip \
+    && echo "$GHIDRA_SHA256  /tmp/ghidra.zip" | sha256sum -c - \
+    && unzip -q /tmp/ghidra.zip -d /opt \
+    && mv /opt/ghidra_${GHIDRA_VERSION}_PUBLIC /opt/ghidra \
+    && rm /tmp/ghidra.zip \
+    && test -x /opt/ghidra/support/analyzeHeadless \
+    && /opt/jdk/bin/java -version
+COPY worker/ghidra/NOTICE /opt/ghidra-skill/NOTICE
+COPY worker/ghidra/bin/ /opt/ghidra-skill/bin/
+COPY worker/ghidra/ghidra_scripts/ /opt/ghidra-skill/ghidra_scripts/
+RUN chmod 0755 /opt/ghidra-skill/bin/find-ghidra /opt/ghidra-skill/bin/ghidra-analyze \
+    && ln -s /opt/ghidra/support/analyzeHeadless /usr/local/bin/analyzeHeadless \
+    && ln -s /opt/ghidra-skill/bin/ghidra-analyze /usr/local/bin/ghidra-analyze \
+    && ln -s /opt/ghidra-skill/bin/find-ghidra /usr/local/bin/find-ghidra \
+    && ln -s /opt/jdk/bin/java /usr/local/bin/java \
+    && chmod -R a+rX /opt/ghidra /opt/jdk /opt/ghidra-skill \
+    && for tool in analyzeHeadless ghidra-analyze find-ghidra java file objdump readelf; do command -v "$tool" || exit 1; done
+ENV JAVA_HOME=/opt/jdk \
+    GHIDRA_HOME=/opt/ghidra \
+    GHIDRA_INSTALL_DIR=/opt/ghidra \
+    PATH="/opt/jdk/bin:/opt/ghidra/support:/opt/ghidra-skill/bin:${PATH}" \
+    MAXMEM=2G
+USER 10001:10001
+
 # Keep the default build lean and portable for isolated diagnostics/CI.
 FROM base AS minimal

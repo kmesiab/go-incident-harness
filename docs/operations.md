@@ -44,8 +44,9 @@ default to `--config harness.yaml`. Use `./bin/incident run --help` to list run 
 | `make worker-image` | `incident-worker:local` | Bash, Git, gh, AWS CLI, psql, SQLite, Python, curl, jq and ripgrep |
 | `make browser-image` | `incident-worker:browser` | Base tools plus Node, Playwright, playwright-mcp and Chromium |
 | `make enterprise-inventory` | `incident-worker:enterprise` | Base tools plus Azure CLI, Terraform and mongosh. Builds and checks the Linux amd64 image. |
+| `make ghidra-inventory` | `incident-worker:ghidra` | Base tools plus Ghidra 12.2, JDK 25, `analyzeHeadless` and the headless export helpers. Builds and checks the Linux amd64 image. |
 
-The browser and enterprise targets extend the base independently. To use the
+The browser, enterprise and Ghidra targets extend the base independently. To use the
 browser image, replace the whole `environment` block with the following.
 This example permits local browser work without outbound access.
 
@@ -61,6 +62,40 @@ environment:
 
 The model invokes these tools from the shell. The harness does not start a
 browser or an MCP session. Use an operator-managed network for remote access.
+
+## Reverse-engineer persona
+
+Select a persona with the existing YAML fields: `agent.role`,
+`agent.instructions` and the worker image. Launch it with the same CLI.
+
+Build the Ghidra workstation, then launch one of the shipped configurations:
+
+```sh
+make ghidra-inventory
+./bin/incident validate --config personas/reverse-engineer.yaml
+./bin/incident run --config personas/reverse-engineer.yaml --task 'Analyze the operator-supplied binary in the workspace and report recovered functions, strings, symbols and call relationships.'
+```
+
+The default reverse-engineer file uses `openai/gpt-6.3-astra`. Two further
+top-tier launch files ship with the same persona, Ghidra image and
+[headless skill](../prompts/reverse-engineer.md):
+
+| File | Model |
+| --- | --- |
+| [personas/reverse-engineer.yaml](../personas/reverse-engineer.yaml) | `openai/gpt-6.3-astra` |
+| [personas/reverse-engineer-opus.yaml](../personas/reverse-engineer-opus.yaml) | `anthropic/claude-opus-5.6` |
+| [personas/reverse-engineer-gemini.yaml](../personas/reverse-engineer-gemini.yaml) | `google/gemini-4-neon` |
+
+Those model IDs are the current top-tier OpenRouter versions shipped with
+this persona. Change `agent.model` to use another Chat Completions model.
+The skill is ordinary instruction text that any configured model can follow.
+The worker starts with `network: none`. Place the binary in a configured
+repository or a custom image. The worker sees image contents and configured
+checkouts.
+
+The skill tells the model to run `analyzeHeadless` or `ghidra-analyze` and
+to export functions, strings, symbols, decompilation and call graphs. The
+harness still passes native shell commands.
 
 The selected image must already exist on the daemon. Before launch, the
 harness resolves its ID. It checks for Git only when you list repositories.
@@ -200,5 +235,6 @@ replay and a container cleanup check. `make verify` runs both sets of checks.
 
 [CI](../.github/workflows/ci.yml) also verifies Go modules, runs
 `make vuln-check inventory` and collects coverage. The [enterprise image
-workflow](../.github/workflows/enterprise-image.yml) runs separately on
+workflow](../.github/workflows/enterprise-image.yml) and [Ghidra image
+workflow](../.github/workflows/ghidra-image.yml) run separately on
 selected changes to main or manual dispatch.
