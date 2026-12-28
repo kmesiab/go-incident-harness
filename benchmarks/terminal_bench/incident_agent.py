@@ -211,7 +211,7 @@ async def _verify_container_network(container: str) -> None:
     """Fail fast if a public task container cannot resolve DNS and reach HTTPS."""
     check = (
         "if command -v python3 >/dev/null 2>&1; then "
-        "python3 -c 'import socket; socket.create_connection(("pypi.org", 443), timeout=10).close()'; "
+        "python3 -c 'import socket; socket.create_connection((\"pypi.org\", 443), timeout=10).close()'; "
         "elif command -v curl >/dev/null 2>&1; then "
         "curl -fsS --max-time 10 -o /dev/null https://pypi.org/; "
         "elif command -v bash >/dev/null 2>&1; then "
