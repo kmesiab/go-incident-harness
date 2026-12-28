@@ -9,43 +9,106 @@ the investigation in SQLite. Only the workstation runs in Docker.
 
 ## First investigation
 
-Use a dedicated Linux Docker host with Go 1.26.12 or later, Make and the Docker
-CLI. From the repository root, build the binary and the local worker image.
-For a fresh checkout, copy the example beside the original so that its relative
-paths resolve correctly.
+A script reports that the longest request took 9 ms, even though one request
+took 100 ms. You'll give the model the command, review what it runs and
+check its explanation against the output.
 
-```sh
+### 1. Build the CLI and worker
+
+Use Bash on a dedicated Linux host or VM with Git, Make, Go 1.26.12 or
+later, the Docker CLI and a running Docker daemon. Use the same terminal
+throughout.
+
+```bash
+git clone https://github.com/kmesiab/go-incident-harness.git
+cd go-incident-harness
+docker info
 make build worker-image
-cp harness.example.yaml harness.yaml
-./bin/incident validate --config harness.yaml
 ```
 
-The [example](harness.example.yaml) explicitly selects **container root** and
-**automatic command execution**. For interactive review, set `sentinel: prompt`.
-For a nonroot worker with a read-only root filesystem, set `environment.user`
-to `incident` or omit the field. The example grants the worker no network,
-repositories or credentials. The host still needs network access to the model.
+If `docker info` can't reach the daemon, fix that before running `make`.
+The build creates `./bin/incident` and the Docker image `incident-worker:local`.
 
-Review [worker permissions](docs/security.md#worker-permissions) and set a
-provider spending limit. Supply `OPENROUTER_API_KEY` in the host environment.
-The next command uses paid inference. The example model ID
-`openai/gpt-4.1-mini` identifies a model served through OpenRouter.
+### 2. Set up command review
 
-```sh
-./bin/incident run --config harness.yaml --task 'List available tools and identify any access gaps'
+The [example configuration](harness.example.yaml) runs commands automatically
+as root inside the container. For this exercise, make a copy that asks you
+to approve each command and runs it as the unprivileged `incident` user.
+
+```bash
+sed -e 's/^sentinel: auto.*/sentinel: prompt/' \
+    -e 's/^  user: root.*/  user: incident/' harness.example.yaml > harness.yaml
+./bin/incident validate
 ```
 
-The CLI prints `run_id` before provisioning the worker. Replace `RUN_ID` below
-with that value. The report is Markdown. Replay emits one JSON event per line.
+You should see `configuration valid`. The CLI reads `harness.yaml` by
+default and resolves the prompt, database and report paths relative to it.
+Validation reads the configuration and prompt without contacting OpenRouter.
 
-```sh
-./bin/incident report --config harness.yaml --run-id RUN_ID
-./bin/incident replay --config harness.yaml --run-id RUN_ID
+The worker has no network access, repositories or credentials. The CLI on
+the host needs internet access to call OpenRouter.
+
+### 3. Run the investigation
+
+**OpenRouter charges for model calls.** Set a spending limit before you
+run the example. It uses `openai/gpt-4.1-mini` through OpenRouter.
+If you haven't already set `OPENROUTER_API_KEY`, enter it at the hidden
+prompt in Bash.
+
+```bash
+read -rsp 'OpenRouter API key: ' OPENROUTER_API_KEY
+echo
+export OPENROUTER_API_KEY
 ```
 
-The example stores runs in `./data/runs.db` and exports finalized reports to
-`./reports/<run-id>.md`. Each investigation starts with a new conversation.
-The model has no tool for querying the host's run database.
+Give the model the failing command and the result you expected.
+
+```bash
+./bin/incident run --task 'This command should print the longest request time in milliseconds:
+printf "%s\n" 9 100 20 | sort | tail -n 1
+It prints 9. Reproduce the problem, explain why and test a fix.'
+```
+
+Save the value after `run_id=`. At each `[y/N]` prompt, read the proposed
+command. Type `y` to run it or press Enter to decline. When the run ends,
+look for `status=complete`. If it stops early, keep the ID so you can
+[inspect the partial results](docs/operations.md#run-and-recovery).
+
+### 4. Check the report
+
+Paste the ID when prompted. Leave out the `run_id=` prefix.
+
+```bash
+read -rp 'Run ID: ' RUN_ID
+./bin/incident report --run-id "$RUN_ID"
+```
+
+Check the explanation yourself. By default, `sort` compares text, so
+`9` comes after `100`. Numeric sorting puts `100` last.
+
+```bash
+printf "%s\n" 9 100 20 | sort -n | tail -n 1
+```
+
+To see which commands the model ran and what they returned, read the
+saved events. Replay prints one JSON object per line. It never runs the
+commands again.
+
+```bash
+./bin/incident replay --run-id "$RUN_ID"
+```
+
+Both commands read `./data/runs.db` without calling the model. The CLI
+also saves the final report in `./reports/<run-id>.md`. Each new run
+starts a separate conversation. The model cannot query the run database.
+
+### Investigate your own incident
+
+Replace the task above with your own question, or [supply a JSON event](docs/operations.md#validate-and-run)
+with `--event` instead of `--task`. The worker cannot see files in your
+host checkout. If the investigation needs source code or service access,
+review [worker permissions](docs/security.md#worker-permissions) and
+[configure the repositories and credentials](docs/configuration.md) first.
 
 ## Operator guides
 
