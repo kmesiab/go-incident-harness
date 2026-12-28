@@ -1,6 +1,14 @@
 <!-- incident-harness-contributor-instructions -->
 # Engineering instructions
 
+> It seems that perfection is attained not when there is nothing more to add,
+> but when there is nothing more to remove.
+>
+> — Antoine de Saint-Exupéry, *Wind, Sand and Stars*
+
+That is the bar for every line written and every pull request: strip it down,
+remove the abstraction, make the thing obvious.
+
 Read [the design contract](docs/design-contract.md) before changing code.
 Keep the [runtime prompt](prompts/incident.md) separate from these contributor
 instructions. The loader rejects this file as an investigation prompt.
