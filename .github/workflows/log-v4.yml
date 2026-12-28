@@ -1,0 +1,154 @@
+name: Terminal-Bench 2.1 DeepSeek V4 log trial
+on:
+  push:
+    branches: [benchmark/v4-log-df9fc983]
+    paths: [.github/workflows/log-v4.yml]
+permissions: {}
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      MODEL: deepseek/deepseek-v4-pro-0813
+      HARNESS: df9fc983675ff348f1850c2eac9351e854974a9673e86b5ca16cf7ef7a8f9732
+      SOURCE: 12b7565679ce5006230b820666353673a133db93
+      TASK: log-summary-date-ranges
+      IMAGE: alexgshaw/log-summary-date-ranges@sha256:cbeb6ba905c2fec294f16cd5e16e3ea7f2e04d38ac2484d51a11de262aa7dc51
+    steps:
+      - name: Pull pinned harness
+        run: |
+          git clone --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          git checkout --detach "$HARNESS"
+          test "$(git rev-parse HEAD)" = "$HARNESS"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build and check task inputs
+        run: |
+          set -eo pipefail
+          git init -q upstream
+          git -C upstream fetch --depth=1 https://github.com/harbor-framework/terminal-bench-2-1.git "$SOURCE"
+          test "$(git -C upstream rev-parse FETCH_HEAD)" = "$SOURCE"
+          git -C upstream show "FETCH_HEAD:tasks/$TASK/instruction.md" > instruction.md
+          echo "c1d4516ad4ec2238209740eaf01291df9ab48b0028a3fc5df383c6f831453484  instruction.md" | sha256sum -c -
+          sha256sum prompts/incident.md
+          docker pull "$IMAGE" >pull.log & pull=$!
+          make build
+          wait "$pull"
+          docker image inspect "$IMAGE" --format '{{.Id}} {{.Config.WorkingDir}}'
+          test "$(docker image inspect "$IMAGE" --format '{{.Config.WorkingDir}}')" = /app
+      - name: Check launch settings and provider support
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          curl -fsSL https://openrouter.ai/api/v1/models | jq -e --arg m "$MODEL" '.data[] | select(.id==$m and (.supported_parameters | index("tools"))) | {id,pricing}'
+          mkdir -p shim record
+          cp prompts/incident.md instruction.md record/
+          cat >record/run.yaml <<YAML
+          version: 1
+          sentinel: auto
+          agent:
+            role: Senior DevOps Engineer
+            model: $MODEL
+            instructions: incident.md
+          environment:
+            image: $IMAGE
+            user: root
+            workspace: /app
+            shell: /bin/bash
+            network: none
+            tools: []
+            packages: []
+          repositories: []
+          credentials: {}
+          permissions: {mode: read-only}
+          limits: {timeout: 15m, max_iterations: 1000, max_tokens: 0, max_output_bytes: 1048576}
+          storage: {driver: sqlite, path: ./data/runs.db}
+          output: {format: markdown, directory: ./reports}
+          YAML
+          bin/incident validate --config record/run.yaml
+          echo "DOCKER_BIN=$(command -v docker)" >> "$GITHUB_ENV"
+          cat >shim/docker <<'SH'
+          #!/bin/bash
+          set -eu
+          if [[ "$1" == rm && "${!#}" == incident-* && "${!#}" != incident-probe-* ]]; then
+            "$DOCKER_BIN" commit --change "WORKDIR /app" "${!#}" terminal-bench:result >snapshot.id || true
+          fi
+          exec "$DOCKER_BIN" "$@"
+          SH
+          chmod +x shim/docker
+      - name: One unassisted trial
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          test -n "$OPENROUTER_API_KEY" || { echo "OpenRouter credential unavailable"; exit 1; }
+          start=$SECONDS
+          rc=0
+          PATH="$PWD/shim:$PATH" bin/incident run --config record/run.yaml --task "$(cat instruction.md)" >cli.log 2>&1 || rc=$?
+          unset OPENROUTER_API_KEY
+          echo "CLI seconds $((SECONDS-start)), exit $rc"
+          python3 - <<'PY'
+          import json,sqlite3,pathlib,subprocess
+          path=pathlib.Path('record')
+          db=sqlite3.connect('file:record/data/runs.db?mode=ro',uri=True)
+          runid,result=db.execute('select id,result_json from runs').fetchone()
+          r=json.loads(result)
+          print('Summary', {k:r.get(k) for k in ('run_id','status','iterations','tokens','cost','uncosted_requests','unmetered_requests')})
+          with open(path/'events.jsonl','wb') as out:
+              subprocess.run(['bin/incident','replay','--config','record/run.yaml','--run-id',runid],stdout=out,check=True)
+          print('Commands',sum(json.loads(x).get('kind')=='command' for x in (path/'events.jsonl').read_text().splitlines()))
+          if r['status']!='complete':
+              print('Failure',next((s for s in ('model endpoint rejected request','context deadline exceeded','model request failed','worker cleanup','model provider','protocol','worker image') if s in r['report']),'other'))
+          PY
+          test -s snapshot.id
+      - name: Grade model snapshot
+        run: |
+          set -eo pipefail
+          git -C upstream checkout "$SOURCE" -- "tasks/$TASK/tests"
+          mkdir -p logs/verifier
+          docker create --name graded --cpus 1 --memory 2048m -w /app --entrypoint /bin/bash "$(cat snapshot.id)" /tests/test.sh
+          docker cp "upstream/tasks/$TASK/tests" graded:/tests
+          docker cp logs graded:/logs
+          timeout 900 docker start -a graded >grader.log 2>&1 || tail -20 grader.log
+          docker cp graded:/logs/verifier/. logs/verifier/
+          docker rm -fv graded
+          test -s logs/verifier/ctrf.json || { tail -25 grader.log; exit 1; }
+          jq -e '.results.summary | ., (.tests == 2 and .failed + .passed == 2)' logs/verifier/ctrf.json
+          echo "Reward $(cat logs/verifier/reward.txt)"
+          grep -Eqx "[01]" logs/verifier/reward.txt
+      - name: Seal benchmark record
+        if: always() && hashFiles('record/run.yaml') != ''
+        run: |
+          cat >receiver.pem <<'PEM'
+          -----BEGIN CERTIFICATE-----
+          MIIECTCCAnGgAwIBAgIUYVxGaQA4YGb7UGfVwNk3sE6l0vowDQYJKoZIhvcNAQEL
+          BQAwFDESMBAGA1UEAwwJQmVuY2htYXJrMB4XDTI2MTIyODE2NDIyNFoXDTI3MDEw
+          MjE2NDIyNFowFDESMBAGA1UEAwwJQmVuY2htYXJrMIIBojANBgkqhkiG9w0BAQEF
+          AAOCAY8AMIIBigKCAYEAjy11xAqNfLXimbZ3cemdVHRTDcwnpU+CZFDeauMKJSNW
+          IW5WM7CYoIKREbhFg51CSJyLnBs9OIqahPpS13+IYNKm+0fLn/n0/E8oq67FbOve
+          kD5ET4xlNmkzEG72V7vAVuiGU6wIby7EYjkn/9Sv+R8bTKEUl5IOFMm+Q1KtDJD4
+          MPWKBRFb3cz3CsmGOtshJxohbarpVuN+0NYuQZ2Fn/V1eepbzvQq5F8RPoo8zDJq
+          TIRi8oCDV/IGjkE0V5oTMSCNlXld77GhfY6tOY2mC1OkMfo2ltgvsiW7Gl38mHQJ
+          +ofdfO08baFoD35PnkT5HRkf/G1Jj357aQPQuKYLAbFvdOJhsKH8sO1lwh2uJRtL
+          2jYslRvqFadVdrPUS6EG740SGXz/mLP/DDhu05gFUCeq34EAsa9+cTTDBQohLe04
+          yLYxietuiC2eIiMjCtFkaI5Jj+kB18yjuDqUYB2VODNWFo2woxd7rK8QuNPV3RfN
+          Oq0VFJ4hH38u3FhsSKDFAgMBAAGjUzBRMB0GA1UdDgQWBBQzZOCgQ1PdeNzMbFNl
+          y3iCE/9oSzAfBgNVHSMEGDAWgBQzZOCgQ1PdeNzMbFNly3iCE/9oSzAPBgNVHRMB
+          Af8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQAYTMOKAYBQ+BSyiuakz1MCOC5H
+          CAUokyWaBsF3fuG62MnDRSMwYRgF6hLaHD30ZbI1f3H8s8hYCvUJjiuwUoo+thss
+          PDl/Ubzloo/RJDaEIVfryzZKAO+qA/EassfqhqeGYHWA/2yC9MnufoftzneHKGe4
+          vUHU+yFmoEag8judwgO/vF7j5u91TVWAMsL/kGabj7cxLb6BVpJsy/YqgWZgHlj4
+          hOsVw5lgt9Ob8a1IhLWZeWQJ5tzq1/VZTp4TC12p+7KqiS1KD96P8QOmgvtLKR6I
+          UTkQ9QlGutj3PAaB6yOBCb9w47bK09JbO23CvwByacCq+2k1lMEi7Tcb6WJ7365t
+          1Ga8HY8xLY2MIzZBbWqX44Klrjg52Vx/nSTMHUOltOcld12jzrlSxoHhQC06YacZ
+          bJfvirTf8B6dicexnKdgWnsTdhn60TW9xZFJdaPuDwC0xcPD7Ov01eBUxugo2coq
+          17aPDKOEkkB9f+LTfGDLnIBhhi8pNrOBQpCs8N8=
+          -----END CERTIFICATE-----
+          PEM
+          tar -czf - record logs | openssl cms -encrypt -binary -aes-256-cbc -outform DER -out record.cms receiver.pem
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && hashFiles('record.cms') != ''
+        with:
+          name: sealed-trial
+          path: record.cms
+          retention-days: 2
