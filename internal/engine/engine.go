@@ -40,12 +40,13 @@ type run struct {
 	Dependencies
 	spec Spec
 	redactor
-	out       c.RunResult
-	input     c.Input
-	worker    c.Worker
-	jobs      []*job
-	sequence  int
-	uncertain bool
+	out             c.RunResult
+	input           c.Input
+	worker          c.Worker
+	jobs            []*job
+	sequence        int
+	uncertain       bool
+	requestFailures []string
 }
 
 func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, err error) {
@@ -112,6 +113,9 @@ func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, er
 	if err = r.investigate(ctx, w); err != nil {
 		err = errors.New(r.text(err.Error()))
 		r.out.Report = "Investigation incomplete: " + err.Error()
+		for _, msg := range r.requestFailures {
+			r.out.Report += "\n" + msg
+		}
 	}
 	return r.out, err
 }
@@ -189,7 +193,9 @@ func (r *run) investigate(ctx context.Context, w c.WorkerSpec) (err error) {
 		case limit > 0 && d.Tokens > remaining:
 			return r.exhausted("provider exceeded remaining token allowance")
 		case errors.Is(modelErr, c.ErrModelRequest):
-			// One failed model request must not end the investigation.
+			msg, _ := bounded(r.text(modelErr.Error()), maxDiagnosticBytes)
+			r.requestFailures = append(r.requestFailures, msg)
+			err = r.emit(ctx, &c.Event{Kind: c.EventModelRequestFailed, Tokens: d.Tokens, Cost: d.Cost, Message: msg})
 		case limit > 0 && d.Tokens <= 0:
 			return errors.Join(modelErr, errors.New("provider did not report positive token usage"))
 		case modelErr != nil && !errors.Is(modelErr, c.ErrModelProtocol):

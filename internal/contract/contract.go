@@ -22,16 +22,17 @@ const (
 	StatusIncomplete      RunStatus = "incomplete"
 	StatusBudgetExhausted RunStatus = "budget_exhausted"
 
-	EventStarted          EventKind = "started"
-	EventInventory        EventKind = "inventory"
-	EventCommand          EventKind = "command"
-	EventCommandApproval  EventKind = "command_approval"
-	EventResult           EventKind = "result"
-	EventJobResult        EventKind = "job_result"
-	EventJobReleased      EventKind = "job_released"
-	EventJobReleaseFailed EventKind = "job_release_failed"
-	EventReport           EventKind = "report"
-	EventProtocolRejected EventKind = "protocol_rejected"
+	EventStarted            EventKind = "started"
+	EventInventory          EventKind = "inventory"
+	EventCommand            EventKind = "command"
+	EventCommandApproval    EventKind = "command_approval"
+	EventResult             EventKind = "result"
+	EventJobResult          EventKind = "job_result"
+	EventJobReleased        EventKind = "job_released"
+	EventJobReleaseFailed   EventKind = "job_release_failed"
+	EventReport             EventKind = "report"
+	EventProtocolRejected   EventKind = "protocol_rejected"
+	EventModelRequestFailed EventKind = "model_request_failed"
 
 	WorkerWorkspace    = "/workspace"
 	NetworkNone        = "none"
@@ -46,7 +47,8 @@ const (
 
 func (k EventKind) Valid() bool {
 	return slices.Contains([]EventKind{EventStarted, EventInventory, EventCommand, EventCommandApproval, EventResult,
-		EventJobResult, EventJobReleased, EventJobReleaseFailed, EventReport, EventProtocolRejected}, k)
+		EventJobResult, EventJobReleased, EventJobReleaseFailed, EventReport, EventProtocolRejected,
+		EventModelRequestFailed}, k)
 }
 func (s RunStatus) Terminal() bool {
 	return s == StatusComplete || s == StatusIncomplete || s == StatusBudgetExhausted

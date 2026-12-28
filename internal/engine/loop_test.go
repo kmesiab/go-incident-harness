@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -183,6 +184,7 @@ func TestAuthorizationAndBudget(t *testing.T) {
 
 func TestContinuesAfterModelRequestFailure(t *testing.T) {
 	var n atomic.Int32
+	var laterBody atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if n.Add(1) <= 3 {
 			hj, ok := w.(http.Hijacker)
@@ -198,6 +200,8 @@ func TestContinuesAfterModelRequestFailure(t *testing.T) {
 			conn.Close()
 			return
 		}
+		body, _ := io.ReadAll(r.Body)
+		laterBody.Store(string(body))
 		if n.Load() == 4 {
 			fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"type":"function","id":"step","function":{"name":"bash","arguments":"{\"command\":\"pwd\"}"}}]}}],"usage":{"total_tokens":5,"cost":0}}`)
 			return
@@ -220,7 +224,7 @@ func TestContinuesAfterModelRequestFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ran bool
+	var ran, recorded bool
 	for _, e := range events {
 		if e.Kind == c.EventCommand && e.Command != nil && e.Command.Shell == "pwd" {
 			ran = true
@@ -228,8 +232,64 @@ func TestContinuesAfterModelRequestFailure(t *testing.T) {
 		if e.Kind == c.EventProtocolRejected {
 			t.Fatalf("command rejected: %+v", e)
 		}
+		if e.Kind == c.EventModelRequestFailed {
+			if e.Message == "" || e.Message == "model request failed" || !strings.Contains(e.Message, "model request failed:") {
+				t.Fatalf("missing underlying cause: %+v", e)
+			}
+			recorded = true
+		}
 	}
 	if !ran {
 		t.Fatalf("command never reached the terminal: %+v", events)
+	}
+	if !recorded {
+		t.Fatalf("survived model-request failure omitted from the run record: %+v", events)
+	}
+	if body, _ := laterBody.Load().(string); strings.Contains(body, "model request failed") {
+		t.Fatal("failure cause was fed back to the model")
+	}
+}
+
+func TestIncompleteReportKeepsModelRequestCause(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("hijack")
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.Close()
+	}))
+	defer server.Close()
+	db, err := store.New(t.TempDir() + "/audit.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	deps := engine.Dependencies{Model: testClient(t, server.URL), Environment: execOK{}, Store: db, Sentinel: engine.Sentinel{Mode: c.SentinelAuto}}
+	spec := engine.Spec{Worker: c.WorkerSpec{MaxOutputBytes: c.DefaultOutputBytes}, Task: "test", Instructions: "inspect", Timeout: time.Minute, MaxIterations: 2}
+	result, err := engine.Run(t.Context(), deps, spec)
+	if err == nil || result.Status != c.StatusBudgetExhausted || !result.Finalized {
+		t.Fatalf("%+v %v", result, err)
+	}
+	if result.Report == "Investigation incomplete: iteration limit exhausted" || !strings.Contains(result.Report, "model request failed:") {
+		t.Fatalf("saved report omitted the underlying cause: %q", result.Report)
+	}
+	events, err := db.Events(t.Context(), result.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded bool
+	for _, e := range events {
+		if e.Kind == c.EventModelRequestFailed && strings.Contains(e.Message, "model request failed:") && e.Message != "model request failed" {
+			recorded = true
+		}
+	}
+	if !recorded {
+		t.Fatalf("survived model-request failure omitted from the run record: %+v", events)
 	}
 }
