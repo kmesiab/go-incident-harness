@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -51,5 +52,47 @@ func TestRetryBackoff(t *testing.T) {
 				t.Fatalf("%s %+v %v calls=%d waited=%s", tc.name, d, err, n.Load(), waited)
 			}
 		})
+	}
+}
+
+func TestRetryTransport(t *testing.T) {
+	ok := `{"choices":[{"finish_reason":"stop","message":{"content":"done"}}],"usage":{"total_tokens":3,"cost":0}}`
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("hijack")
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			conn.Close()
+			return
+		}
+		fmt.Fprint(w, ok)
+	}))
+	defer srv.Close()
+	client, err := New(Config{Endpoint: srv.URL + "/v1/chat/completions", Model: "m", APIKey: "k", AllowLoopbackHTTP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := client.Decide(t.Context(), contract.Input{})
+	if err != nil || n.Load() != 2 || d.Report != "done" {
+		t.Fatalf("%+v %v calls=%d", d, err, n.Load())
+	}
+}
+
+func TestTransportErrorKeepsCause(t *testing.T) {
+	client, err := New(Config{Endpoint: "http://127.0.0.1:1/v1/chat/completions", Model: "m", APIKey: "k", AllowLoopbackHTTP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Decide(t.Context(), contract.Input{RequireUsage: true})
+	if err == nil || !strings.Contains(err.Error(), "model request failed:") || err.Error() == "model request failed" {
+		t.Fatalf("lost cause: %v", err)
 	}
 }

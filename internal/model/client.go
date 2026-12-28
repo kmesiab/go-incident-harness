@@ -2,7 +2,6 @@ package model
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -55,7 +54,15 @@ func protocolError(code string) error { return fmt.Errorf("%w: %s", contract.Err
 
 var ErrInvalidRequest = errors.New("invalid local model request: invalid_input")
 
-var ErrTransport = errors.New("model request failed")
+var ErrTransport = contract.ErrModelRequest
+
+func transportError(err error) error {
+	if err == nil {
+		return ErrTransport
+	}
+	return fmt.Errorf("%w: %v", ErrTransport, err)
+}
+
 var ErrResponseBlocked = errors.New("model response was blocked")
 var ErrUpstream = errors.New("model provider reported a failure")
 
@@ -72,7 +79,7 @@ func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decisi
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint, bytes.NewReader(reqBody))
 		if err != nil {
-			return pending, ErrTransport
+			return pending, transportError(err)
 		}
 		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 		req.Header.Set("Content-Type", "application/json")
@@ -83,17 +90,40 @@ func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decisi
 		pending.Unmetered++
 		pending.Uncosted++
 		resp, err := c.http.Do(req)
+		retry := !in.RequireUsage && attempt < 2
 		if err != nil {
-			return pending, cmp.Or(ctx.Err(), ErrTransport)
+			if ctx.Err() != nil {
+				return pending, ctx.Err()
+			}
+			if retry {
+				select {
+				case <-ctx.Done():
+					return pending, ctx.Err()
+				case <-time.After(time.Second << attempt):
+					continue
+				}
+			}
+			return pending, transportError(err)
 		}
-		retry := !in.RequireUsage && attempt < 2 && resp.Header.Get("Retry-After") == ""
+		retry = retry && resp.Header.Get("Retry-After") == ""
 		var raw []byte
 		code := resp.StatusCode
 		if code == http.StatusOK {
 			raw, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 			if err != nil {
 				resp.Body.Close()
-				return pending, cmp.Or(ctx.Err(), ErrTransport)
+				if ctx.Err() != nil {
+					return pending, ctx.Err()
+				}
+				if retry {
+					select {
+					case <-ctx.Done():
+						return pending, ctx.Err()
+					case <-time.After(time.Second << attempt):
+						continue
+					}
+				}
+				return pending, transportError(err)
 			}
 			if len(raw) > maxResponseBytes {
 				resp.Body.Close()

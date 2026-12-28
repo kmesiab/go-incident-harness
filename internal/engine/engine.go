@@ -184,14 +184,16 @@ func (r *run) investigate(ctx context.Context, w c.WorkerSpec) (err error) {
 		r.out.Cost = c.AddUSD(r.out.Cost, d.Cost)
 		r.input.Feedback = ""
 		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
 		case limit > 0 && d.Tokens > remaining:
 			return r.exhausted("provider exceeded remaining token allowance")
+		case errors.Is(modelErr, c.ErrModelRequest):
+			// One failed model request must not end the investigation.
 		case limit > 0 && d.Tokens <= 0:
 			return errors.Join(modelErr, errors.New("provider did not report positive token usage"))
 		case modelErr != nil && !errors.Is(modelErr, c.ErrModelProtocol):
 			return modelErr
-		case ctx.Err() != nil:
-			return ctx.Err()
 		case modelErr != nil || (len(d.Calls) == 0) == (d.Report == ""):
 			r.input.Feedback = "Previous model response did not follow the decision protocol. Return a valid decision using the specified format."
 			msg := r.input.Feedback

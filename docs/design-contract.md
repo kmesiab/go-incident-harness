@@ -39,7 +39,9 @@ in the diff as well. Use concrete types except at dependency boundaries.
 ## 3. Runtime invariants
 
 - The single model tool is `command` with one string argument, `shell`.
-  The parser accepts that string under the key `shell` or `command`.
+  The harness copies command text from the tool call to the terminal and
+  does not reject a command for JSON shape, key names, or tool function
+  name. The terminal decides whether the command works.
   Each command starts in the configured directory, the image working
   directory or, if neither is set, `/workspace`. Pass its shell string as
   data to the configured shell without reinterpreting or rewriting it.

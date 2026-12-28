@@ -2,15 +2,34 @@ package model
 
 import (
 	"encoding/json"
-	"io"
 	"strings"
 
 	"github.com/kmesiab/go-incident-harness/internal/contract"
 )
 
+// toolArgs accepts the Chat Completions string form and a raw JSON object.
+type toolArgs string
+
+func (a *toolArgs) UnmarshalJSON(b []byte) error {
+	if len(b) == 0 || string(b) == "null" {
+		*a = ""
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*a = toolArgs(s)
+		return nil
+	}
+	*a = toolArgs(b)
+	return nil
+}
+
 type function struct {
 	Name        string          `json:"name"`
-	Arguments   string          `json:"arguments,omitempty"`
+	Arguments   toolArgs        `json:"arguments,omitempty"`
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 }
@@ -60,7 +79,7 @@ func buildRequest(model string, in contract.Input) (request, error) {
 			messages = append(messages, message{Role: "assistant", Content: e.AssistantContent})
 		}
 		args := content(map[string]string{"shell": e.Command.Shell})
-		call := toolCall{ID: e.ToolCallID, Type: "function", Function: function{Name: "command", Arguments: args}}
+		call := toolCall{ID: e.ToolCallID, Type: "function", Function: function{Name: "command", Arguments: toolArgs(args)}}
 		messages[assistant].ToolCalls = append(messages[assistant].ToolCalls, call)
 		messages = append(messages, message{Role: "tool", ToolCallID: e.ToolCallID, Content: content(e.Result)})
 		for len(updates) > 0 && updates[0].AfterExchange == i+1 {
@@ -150,41 +169,48 @@ func decodeResponse(raw []byte) (contract.Decision, error) {
 		d.Diagnostic = msg.Content
 		return d, protocolError("tool_call_count")
 	}
-	// Validate the entire batch before exposing even its first command.
 	var calls []contract.CommandCall
 	ids := map[string]bool{}
 	for _, call := range msg.ToolCalls {
-		shell, ok := parseShell(call.Function.Arguments)
 		var reason string
 		switch {
 		case call.ID != "" && ids[call.ID]:
 			reason = "duplicate_tool_call_id"
-		case call.Type != "function":
+		case call.Type != "" && call.Type != "function":
 			reason = "tool_type"
-		case call.Function.Name != "command":
-			reason = "unsupported_tool"
-		case !ok:
-			reason = "command_arguments"
 		}
 		if reason != "" {
-			d.Diagnostic = call.Function.Arguments
+			d.Diagnostic = string(call.Function.Arguments)
 			return d, protocolError(reason)
 		}
 		ids[call.ID] = true
-		calls = append(calls, contract.CommandCall{ID: call.ID, Command: contract.Command{Shell: shell}})
+		calls = append(calls, contract.CommandCall{ID: call.ID, Command: contract.Command{Shell: parseShell(string(call.Function.Arguments))}})
 	}
 	d.Calls, d.Content = calls, msg.Content
 	return d, nil
 }
 
-// Exactly one key, named shell or command. Unmarshal into a struct would silently accept duplicates.
-func parseShell(raw string) (string, bool) {
-	dec := json.NewDecoder(strings.NewReader(raw))
-	open, _ := dec.Token()
-	key, _ := dec.Token()
-	value, _ := dec.Token()
-	closeToken, _ := dec.Token()
-	_, end := dec.Token()
-	shell, ok := value.(string)
-	return shell, ok && open == json.Delim('{') && (key == "shell" || key == "command") && closeToken == json.Delim('}') && end == io.EOF && !strings.ContainsRune(shell, 0)
+// Copy command text from the tool call. The terminal decides whether it works.
+func parseShell(raw string) string {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &obj) == nil && obj != nil {
+		for _, key := range []string{"shell", "command"} {
+			if shell, ok := jsonString(obj[key]); ok {
+				return shell
+			}
+		}
+	}
+	if shell, ok := jsonString([]byte(raw)); ok {
+		return shell
+	}
+	return raw
+}
+
+func jsonString(raw []byte) (string, bool) {
+	raw = []byte(strings.TrimSpace(string(raw)))
+	if len(raw) == 0 || raw[0] != '"' {
+		return "", false
+	}
+	var shell string
+	return shell, json.Unmarshal(raw, &shell) == nil
 }

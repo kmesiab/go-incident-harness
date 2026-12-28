@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -177,5 +178,58 @@ func TestAuthorizationAndBudget(t *testing.T) {
 		if err = db.Append(t.Context(), events[0]); err == nil {
 			t.Fatal("duplicate start accepted")
 		}
+	}
+}
+
+func TestContinuesAfterModelRequestFailure(t *testing.T) {
+	var n atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) <= 3 {
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("hijack")
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			conn.Close()
+			return
+		}
+		if n.Load() == 4 {
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"type":"function","id":"step","function":{"name":"bash","arguments":"{\"command\":\"pwd\"}"}}]}}],"usage":{"total_tokens":5,"cost":0}}`)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"done"}}],"usage":{"total_tokens":2,"cost":0}}`)
+	}))
+	defer server.Close()
+	db, err := store.New(t.TempDir() + "/audit.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	deps := engine.Dependencies{Model: testClient(t, server.URL), Environment: execOK{}, Store: db, Sentinel: engine.Sentinel{Mode: c.SentinelAuto}}
+	spec := engine.Spec{Worker: c.WorkerSpec{MaxOutputBytes: c.DefaultOutputBytes}, Task: "test", Instructions: "inspect", Timeout: time.Minute, MaxIterations: 6}
+	result, err := engine.Run(t.Context(), deps, spec)
+	if err != nil || result.Status != c.StatusComplete || !strings.HasPrefix(result.Report, "done") {
+		t.Fatalf("%+v %v calls=%d", result, err, n.Load())
+	}
+	events, err := db.Events(t.Context(), result.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ran bool
+	for _, e := range events {
+		if e.Kind == c.EventCommand && e.Command != nil && e.Command.Shell == "pwd" {
+			ran = true
+		}
+		if e.Kind == c.EventProtocolRejected {
+			t.Fatalf("command rejected: %+v", e)
+		}
+	}
+	if !ran {
+		t.Fatalf("command never reached the terminal: %+v", events)
 	}
 }
