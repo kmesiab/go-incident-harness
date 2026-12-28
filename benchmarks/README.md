@@ -109,6 +109,29 @@ lists 8m 20s for the heap task and 3m 01s for pMARS. Single attempts on two
 tasks cannot establish comparative speed, full-suite performance or accuracy
 on a production incident.
 
+### Worker startup and command timing on 9b379ef
+
+The [CLI](https://github.com/kmesiab/go-incident-harness/commit/9b379ef93e17ae375f7a688de85f5b9e3b0d27d853fcabc2fc5c768cc88bc05a)
+ran [log-summary-date-ranges](https://github.com/harbor-framework/terminal-bench-2-1/tree/12b7565679ce5006230b820666353673a133db93/tasks/log-summary-date-ranges)
+with `nvidia/nemotron-3.5-lightning:free` through OpenRouter.
+The [runner](https://github.com/kmesiab/go-incident-harness/blob/9469330c3f0bbe2a2864c75268cd24fbad1ef527cfb006ab7463e4b158c90c02/.github/workflows/terminal-bench.yml)
+used the original incident prompt and omitted `environment.workspace`.
+The worker started in `/app` without building a new image.
+
+| Run | Checks | Reward | Seconds | Commands | Median overhead | Tokens | Cost |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [85f01b3](https://github.com/kmesiab/go-incident-harness/actions/runs/52195659553/job/161405395382) | 2/2 | 1 | 64.07 | 6 | 285 ms | 61,863 | $0 |
+| [9b379ef](https://github.com/kmesiab/go-incident-harness/actions/runs/52203119979/job/161429296526) | 2/2 | 1 | 62.18 | 12 | 111 ms | 77,188 | $0 |
+
+Overhead is the time between the command and result events minus the
+command’s runtime in the worker. The model issued different commands in
+each run. The second run used more tokens. It ended after 12 command
+batches, so the history limit never removed an earlier batch.
+
+An [earlier attempt](https://github.com/kmesiab/go-incident-harness/actions/runs/52202770139/job/161428174711)
+stopped before inference because Docker omitted the optional `Volumes`
+field. The CLI now accepts images without that field.
+
 ## Other checks
 
 - [Weird Earth](weird-earth/README.md) defines a separate model comparison
