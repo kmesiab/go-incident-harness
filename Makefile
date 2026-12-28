@@ -48,6 +48,7 @@ ghidra-image:
 	"$(DOCKER)" build --target ghidra -t $(GHIDRA_IMAGE) .
 ghidra-inventory: ghidra-image
 	"$(DOCKER)" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /workspace:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 --tmpfs /tmp:rw,nosuid,nodev --entrypoint /bin/bash $(GHIDRA_IMAGE) -ec 'test "$$(id -u)" = 10001; for tool in analyzeHeadless ghidra-analyze find-ghidra java file objdump readelf; do command -v "$$tool"; done; java -version; find-ghidra; ghidra-analyze --help >/dev/null'
+	GHIDRA_IMAGE="$(GHIDRA_IMAGE)" DOCKER="$(DOCKER)" "$(CURDIR)/worker/ghidra/test-wrapper.sh"
 
 .PHONY: thin verify
 # Count every physical Go line including tests, tags, comments and local additions.
