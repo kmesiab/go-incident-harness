@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -94,5 +95,53 @@ func TestTransportErrorKeepsCause(t *testing.T) {
 	_, err = client.Decide(t.Context(), contract.Input{RequireUsage: true})
 	if err == nil || !strings.Contains(err.Error(), "model request failed:") || err.Error() == "model request failed" {
 		t.Fatalf("lost cause: %v", err)
+	}
+}
+
+func TestHTTPErrorIncludesBody(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+		body string
+		want string
+	}{
+		{"json", http.StatusBadRequest, `{"error":{"code":400,"message":"context length exceeded"}}`, "HTTP 400: context length exceeded"},
+		{"metadata", http.StatusBadRequest, `{"error":{"code":400,"message":"Provider returned error","metadata":{"raw":"max tokens 131072"}}}`, "HTTP 400: Provider returned error (max tokens 131072)"},
+		{"plain", http.StatusBadGateway, "upstream\nreset", "HTTP 502: upstream reset"},
+		{"empty", http.StatusBadRequest, "", "model endpoint rejected request: HTTP 400"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.code)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+			client, err := New(Config{Endpoint: srv.URL + "/v1/chat/completions", Model: "m", APIKey: "k", AllowLoopbackHTTP: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Decide(t.Context(), contract.Input{RequireUsage: true})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("%s: got %v, want %q", tc.name, err, tc.want)
+			}
+			if tc.body == "" && err.Error() != tc.want {
+				t.Fatalf("%s: got %q, want %q", tc.name, err.Error(), tc.want)
+			}
+		})
+	}
+}
+
+func TestUpstreamErrorIncludesMessage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"error":{"code":400,"message":"bad prompt"}}`)
+	}))
+	defer srv.Close()
+	client, err := New(Config{Endpoint: srv.URL + "/v1/chat/completions", Model: "m", APIKey: "k", AllowLoopbackHTTP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Decide(t.Context(), contract.Input{RequireUsage: true})
+	if !errors.Is(err, ErrUpstream) || !strings.Contains(err.Error(), "bad prompt") {
+		t.Fatalf("got %v", err)
 	}
 }
