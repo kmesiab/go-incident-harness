@@ -177,7 +177,7 @@ func decodeResponse(raw []byte) (contract.Decision, error) {
 	return d, nil
 }
 
-// Exactly one key. Unmarshal into a struct would silently accept duplicate shell keys.
+// Exactly one key, named shell or command. Unmarshal into a struct would silently accept duplicates.
 func parseShell(raw string) (string, bool) {
 	dec := json.NewDecoder(strings.NewReader(raw))
 	open, _ := dec.Token()
@@ -186,5 +186,5 @@ func parseShell(raw string) (string, bool) {
 	closeToken, _ := dec.Token()
 	_, end := dec.Token()
 	shell, ok := value.(string)
-	return shell, ok && open == json.Delim('{') && key == "shell" && closeToken == json.Delim('}') && end == io.EOF && !strings.ContainsRune(shell, 0)
+	return shell, ok && open == json.Delim('{') && (key == "shell" || key == "command") && closeToken == json.Delim('}') && end == io.EOF && !strings.ContainsRune(shell, 0)
 }

@@ -39,6 +39,7 @@ in the diff as well. Use concrete types except at dependency boundaries.
 ## 3. Runtime invariants
 
 - The single model tool is `command` with one string argument, `shell`.
+  The parser accepts that string under the key `shell` or `command`.
   Each command starts in the configured directory, the image working
   directory or, if neither is set, `/workspace`. Pass its shell string as
   data to the configured shell without reinterpreting or rewriting it.
