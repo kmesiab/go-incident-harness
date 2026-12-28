@@ -51,8 +51,13 @@ class IncidentHarnessAgent(BaseAgent):
         if not prompt.is_file():
             raise RuntimeError(f"harness prompt missing: {prompt}")
 
-        await _ensure_inventory_network()
         container = await _main_container(environment.session_id)
+        public_network = _expects_public_network(environment)
+        if public_network:
+            await _ensure_inventory_network()
+            await _verify_container_network(container)
+        network_policy = "public" if public_network else "none"
+
         work = Path(self.logs_dir) / "incident"
         work.mkdir(parents=True, exist_ok=True)
         shutil.copy(prompt, work / "incident.md")
@@ -69,7 +74,7 @@ environment:
   image: {image}
   user: root
   shell: /bin/bash
-  network: public
+  network: {network_policy}
   tools: []
   packages: []
 repositories: []
@@ -189,3 +194,43 @@ async def _main_container(session_id: str) -> str:
 
 async def _image_id(container: str) -> str:
     return await _docker("inspect", "--format", "{{.Image}}", container)
+
+
+def _expects_public_network(environment: BaseEnvironment) -> bool:
+    policy = getattr(environment, "_network_policy", None)
+    mode = getattr(getattr(policy, "network_mode", None), "value", None)
+    if mode == "no_network":
+        return False
+    cfg = getattr(environment, "task_env_config", None)
+    if getattr(cfg, "allow_internet", None) is False:
+        return False
+    return True
+
+
+async def _verify_container_network(container: str) -> None:
+    """Fail fast if a public task container cannot resolve DNS and reach HTTPS."""
+    check = (
+        "if command -v python3 >/dev/null 2>&1; then "
+        "python3 -c 'import socket; socket.create_connection(("pypi.org", 443), timeout=10).close()'; "
+        "elif command -v curl >/dev/null 2>&1; then "
+        "curl -fsS --max-time 10 -o /dev/null https://pypi.org/; "
+        "elif command -v bash >/dev/null 2>&1; then "
+        "timeout 10 bash -c 'exec 3<>/dev/tcp/pypi.org/443'; "
+        "else echo 'no network probe tool in container' >&2; exit 1; fi"
+    )
+    proc = await asyncio.create_subprocess_exec(
+        "/usr/bin/docker",
+        "exec",
+        container,
+        "/bin/sh",
+        "-c",
+        check,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await proc.communicate()
+    if proc.returncode != 0:
+        detail = (err.decode() or out.decode()).strip()
+        raise RuntimeError(
+            f"container network preflight failed for {container}: cannot reach pypi.org:443 ({detail})"
+        )
