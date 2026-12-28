@@ -1,0 +1,9 @@
+version: 1
+agent: {model: test, instructions: prompt, endpoint: %s/chat, api_key_env: TEST_MODEL_KEY, allow_loopback_http: true}
+environment: {image: %s, user: root, network: %s, workspace: /project, shell: /bin/bash, packages: [tree]}
+repositories: [{name: app, url: https://github.com/kmesiab/weird-earth, revision: %s}]
+credentials: {postgres: {env: {PGPASSWORD: TEST_PW}}}
+permissions: {mode: read-only}
+limits: {timeout: 10m, max_iterations: 30, max_tokens: 50}
+storage: {driver: sqlite, path: db}
+output: {format: markdown, directory: reports}

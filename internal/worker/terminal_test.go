@@ -2,6 +2,7 @@ package worker
 
 import (
 	"os/exec"
+	"regexp"
 	"testing"
 )
 
@@ -12,9 +13,8 @@ func TestOversizeCaptureDrainsBothStreams(t *testing.T) {
 	if err := run.Run(); err != nil {
 		t.Fatal(err)
 	}
-	read := exec.CommandContext(t.Context(), "/bin/sh", "-c", `test "$(cat "$1/status")" = 7 || exit 1
-`+readCommandOutput, "test", dir)
-	if out, err := read.CombinedOutput(); string(out) != "" || read.ProcessState.ExitCode() != 124 {
+	read := exec.CommandContext(t.Context(), "/bin/sh", "-c", observeCommand, "test", dir)
+	if out, err := read.CombinedOutput(); !regexp.MustCompile(`^done 7 -?[0-9]+\n$`).Match(out) || read.ProcessState.ExitCode() != 124 {
 		t.Fatal(string(out), err)
 	}
 }

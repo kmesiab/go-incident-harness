@@ -181,6 +181,7 @@ func (r redactor) inv(v c.Inventory) c.Inventory {
 		return out
 	}
 	v.Tools, v.Revisions, v.RepositoryDescriptions = clean(v.Tools), clean(v.Revisions), clean(v.RepositoryDescriptions)
+	v.Workspace = r.text(v.Workspace)
 	v.Environment, v.Access = r.text(v.Environment), slices.Clone(v.Access)
 	for i, x := range v.Access {
 		v.Access[i] = r.text(x)

@@ -63,8 +63,9 @@ The model invokes these tools from the shell. The harness does not start a
 browser or an MCP session. Use an operator-managed network for remote access.
 
 The selected image must already exist on the daemon. Before launch, the
-harness resolves its ID and checks for Git in an isolated probe. Missing Git
-or configured packages trigger a derived image build. For example, adding
+harness resolves its ID. It checks for Git only when you list repositories.
+If a checkout needs Git and the image lacks it, the harness builds an image
+with Git and CA certificates. Explicit packages also trigger a build. For example, adding
 `packages: [file]` installs the package and `tools: [file]` probes its executable.
 Supported managers are APT, APK, DNF, microdnf, YUM, Zypper and Pacman.
 Pacman may upgrade base packages. A failed installation stops provisioning.
@@ -139,10 +140,21 @@ Use the SQLite backup interface or stop writers before copying a database.
 Include any required journal files and test restoration. After a forced stop,
 check [worker cleanup](security.md#recovery).
 
+## Model requests
+
+With no token limit, the harness retries HTTP 502, 503 and 504 after one
+second and then two seconds. It stops if the provider sends `Retry-After`,
+the run expires or the connection fails. A positive `max_tokens` disables
+retries because the harness cannot verify usage for a failed request.
+
+The report flags requests with unconfirmed usage. The token total only
+includes usage the provider returned before the request ended. Check the
+provider’s records for charges from requests that timed out.
+
 ## Asynchronous commands
 
 One model response can request several commands. The engine submits them in
-order. Each starts a fresh shell in `/workspace`. Files persist in the worker
+order. Each starts a fresh shell in the directory shown in `inventory.workspace`. Files persist in the worker
 across commands, while a shell's `cd` and variable assignments do not.
 A nonzero shell exit is evidence the model can inspect.
 

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/kmesiab/go-incident-harness/internal/contract"
 )
@@ -17,6 +18,7 @@ import (
 const maxResponseBytes = 2 << 20
 
 type Config struct {
+	HistoryTurns      int
 	Endpoint          string
 	Model             string
 	APIKey            string
@@ -59,36 +61,56 @@ var ErrResponseBlocked = errors.New("model response was blocked")
 var ErrUpstream = errors.New("model provider reported a failure")
 
 func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decision, error) {
-	body, err := buildRequest(c.cfg.Model, in)
+	body, err := buildRequest(c.cfg.Model, in, c.cfg.HistoryTurns)
 	if err != nil {
 		return contract.Decision{}, err
 	}
-	var empty contract.Decision
+	var pending contract.Decision
 	reqBody, err := json.Marshal(body)
 	if err != nil {
-		return empty, ErrInvalidRequest
+		return pending, ErrInvalidRequest
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint, bytes.NewReader(reqBody))
-	if err != nil {
-		return empty, ErrTransport
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint, bytes.NewReader(reqBody))
+		if err != nil {
+			return pending, ErrTransport
+		}
+		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		if err := ctx.Err(); err != nil {
+			return pending, err
+		}
+		pending.Unmetered++
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return pending, cmp.Or(ctx.Err(), ErrTransport)
+		}
+		if !in.RequireUsage && attempt < 2 && (resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504) && resp.Header.Get("Retry-After") == "" {
+			resp.Body.Close()
+			select {
+			case <-ctx.Done():
+				return pending, ctx.Err()
+			case <-time.After(time.Second << attempt):
+				continue
+			}
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return pending, fmt.Errorf("model endpoint rejected request: HTTP %d", resp.StatusCode)
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+		if err != nil {
+			return pending, cmp.Or(ctx.Err(), ErrTransport)
+		}
+		if len(raw) > maxResponseBytes {
+			return pending, errors.New("model response exceeds 2 MiB; provider usage unavailable")
+		}
+		d, err := decodeResponse(raw)
+		d.Unmetered = pending.Unmetered
+		if d.Tokens > 0 {
+			d.Unmetered--
+		}
+		return d, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return empty, cmp.Or(ctx.Err(), ErrTransport)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return empty, fmt.Errorf("model endpoint rejected request: HTTP %d", resp.StatusCode)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if err != nil {
-		return empty, cmp.Or(ctx.Err(), ErrTransport)
-	}
-	if len(raw) > maxResponseBytes {
-		return empty, errors.New("model response exceeds 2 MiB; provider usage unavailable")
-	}
-	return decodeResponse(raw)
 }

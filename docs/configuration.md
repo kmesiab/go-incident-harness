@@ -28,10 +28,10 @@ rejects redirects and responses larger than 2 MiB.
 | --- | --- |
 | `environment.image` | Required local Docker image reference. The worker resolves the image ID before use. Images declaring persistent volumes are rejected. |
 | `environment.user` | Omitted selects `incident` (UID and GID 10001). The example specifies `root` (UID and GID 0). |
-| `environment.workspace` | Required. Set to `/workspace`. Each command starts here. |
+| `environment.workspace` | Optional absolute path for commands and checkouts. Defaults to the image’s `WORKDIR`, then `/workspace` if unset. |
 | `environment.shell` | Required. Choose `/bin/bash` or `/bin/sh`. The image must also provide `/bin/sh` for provisioning. |
 | `environment.network` | Defaults to `none`. Remote access requires an existing operator-managed Docker network. The names `host`, `bridge` and `default` are rejected. |
-| `environment.workspace_scratch_mib` | Nonroot workspace tmpfs size. Defaults to 512 MiB. |
+| `environment.workspace_scratch_mib` | Size of the nonroot `/workspace` tmpfs. Defaults to 512 MiB. |
 | `environment.tmp_scratch_mib` | Nonroot `/tmp` tmpfs size. Defaults to 128 MiB. |
 | `environment.packages` | Optional unique native package names installed before launch. |
 | `environment.tools` | Optional unique executable names to probe with `command -v`. Missing tools appear as `unavailable` in the inventory. |
@@ -54,7 +54,7 @@ repositories:
     description: Dashboard source
 ```
 
-The checkout appears at `/workspace/app`. Omit `revision` to keep the cloned
+The harness clones into `app` under the working directory. That directory must be writable. Omit `revision` to keep the cloned
 HEAD. Otherwise the worker resolves the requested revision, checks it out
 detached and verifies the resulting commit. The inventory includes successful
 commit IDs and optional descriptions. Check the access gaps for failed
@@ -107,6 +107,7 @@ Operators issue, renew and revoke credentials outside the harness.
 | `sentinel` | Defaults to `auto`. Choose `prompt` to review each model command before execution. |
 | `limits.timeout` | Required positive Go duration such as `10m`. Includes worker provisioning and investigation. Cleanup has separate deadlines. |
 | `limits.max_iterations` | Required positive number of model turns. One turn can request multiple commands. |
+| `limits.history_turns` | Number of recent command batches sent with each request. Omitted or zero selects 12. Set it to `max_iterations` to send the entire history. SQLite keeps all events. |
 | `limits.max_tokens` | Optional cumulative provider token cutoff. Omitted or zero disables it. A positive limit requires positive usage on each response. |
 | `limits.max_output_bytes` | Combined model-facing stdout and stderr budget per result. Omitted or zero selects 262,144 bytes. Negative values are invalid. |
 

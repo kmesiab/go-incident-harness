@@ -15,11 +15,14 @@ import (
 )
 
 func (c *container) Inventory(ctx context.Context) (contract.Inventory, error) {
-	inv := contract.Inventory{RepositoryDescriptions: map[string]string{}, Tools: map[string]string{}, Revisions: maps.Clone(c.revisions), Access: append([]string{}, c.gaps...)}
+	inv := contract.Inventory{Workspace: c.spec.Workspace, RepositoryDescriptions: map[string]string{}, Tools: map[string]string{}, Revisions: maps.Clone(c.revisions), Access: append([]string{}, c.gaps...)}
 	// Read the actual worker distribution without assuming a custom image is Debian.
-	osRelease, _ := c.exec(ctx, c.spec.Workspace, c.spec.Shell, "-c", `if test -r /etc/os-release; then grep -m1 "^PRETTY_NAME=" /etc/os-release | cut -d= -f2-; fi`)
+	osRelease, err := c.exec(ctx, c.spec.Workspace, c.spec.Shell, "-c", `if test -r /etc/os-release; then grep -m1 "^PRETTY_NAME=" /etc/os-release | cut -d= -f2-; fi; :`)
+	if err != nil {
+		return inv, err
+	}
 	distro := cmp.Or(strings.Trim(osRelease, `"`), "Linux (distribution unverified)")
-	inv.Environment = distro + "; standard Unix CLI, shell " + c.spec.Shell + "; workspace " + c.spec.Workspace + "; network policy " + c.spec.Network + c.imageProvenance
+	inv.Environment = distro + "; standard Unix CLI, shell " + c.spec.Shell + "; network policy " + c.spec.Network + c.imageProvenance
 	for _, repo := range c.spec.Repositories {
 		if _, checkedOut := c.revisions[repo.Name]; checkedOut && strings.TrimSpace(repo.Description) != "" {
 			inv.RepositoryDescriptions[repo.Name] = repo.Description

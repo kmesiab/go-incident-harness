@@ -1,8 +1,10 @@
 package worker
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -14,56 +16,54 @@ import (
 
 var imageID = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
-func inspectWorkerImage(ctx context.Context, image string) (string, error) {
-	id, err := checked(ctx, nil, "image", "inspect", "--format", "{{.Id}}", image)
-	if err != nil || !imageID.MatchString(id) {
-		return "", errors.New("cannot resolve approved worker image ID")
+func inspectWorkerImage(ctx context.Context, image string) (string, string, error) {
+	const format = "{{if .Config.Volumes}}volumes{{else}}{{.Id}} {{json .Config.WorkingDir}}{{end}}"
+	info, err := checked(ctx, nil, "image", "inspect", "--format", format, image)
+	if info == "volumes" {
+		return "", "", errors.New("worker image must not declare persistent volumes")
 	}
-	volumes, err := checked(ctx, nil, "image", "inspect", "--format", "{{json .Config.Volumes}}", id)
-	if err != nil || volumes != "null" && volumes != "{}" {
-		return "", errors.New("worker image must not declare persistent volumes")
+	id, raw, _ := strings.Cut(info, " ")
+	var dir string
+	if err != nil || !imageID.MatchString(id) || json.Unmarshal([]byte(raw), &dir) != nil {
+		return "", "", errors.New("cannot resolve approved worker image ID")
 	}
-	return id, nil
+	return id, dir, nil
 }
-func prepareImage(ctx context.Context, image string, packages []string, uid, runID string) (string, string, error) {
-	base, err := inspectWorkerImage(ctx, image)
+
+func prepareImage(ctx context.Context, s *contract.WorkerSpec, uid string) (string, error) {
+	base, dir, err := inspectWorkerImage(ctx, s.Image)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	git, err := needsGit(ctx, base, uid, runID)
-	if err != nil || !git && len(packages) == 0 {
-		return base, "; image " + base, err
+	s.Workspace = cmp.Or(s.Workspace, dir, contract.WorkerWorkspace)
+	if !contract.ValidWorkspace(s.Workspace) {
+		return "", errors.New("invalid worker image working directory")
 	}
-	id, err := preparePackages(ctx, base, packages, git)
-	if err != nil {
-		return "", "", err
+	s.Image = base
+	git := false
+	if len(s.Repositories) > 0 {
+		git, err = needsGit(ctx, base, uid, s.RunID)
 	}
-	if check, err := inspectWorkerImage(ctx, id); err != nil || check != id {
-		return "", "", errors.New("derived worker image unavailable or declares persistent volumes")
+	if err != nil || !git && len(s.Packages) == 0 {
+		return "; image " + base, err
 	}
-	provenance := "; derived image " + id + " from " + base
+	names := slices.Clone(s.Packages)
 	if git {
-		provenance += " with mandatory Git baseline"
+		names = append(names, "git", "ca-certificates")
 	}
-	if len(packages) > 0 {
-		provenance += "; operator-approved packages: " + strings.Join(packages, ", ")
-	}
-	return id, provenance, nil
+	slices.Sort(names)
+	names = slices.Compact(names)
+	s.Image, err = preparePackages(ctx, base, names)
+	return "; derived image " + s.Image + " from " + base + "; packages: " + strings.Join(names, ", "), err
 }
-func preparePackages(ctx context.Context, base string, packages []string, git bool) (string, error) {
+
+func preparePackages(ctx context.Context, base string, names []string) (string, error) {
 	alias := "incident-harness-approved-base:" + strings.TrimPrefix(base, "sha256:")
 	if _, err := checked(ctx, nil, "image", "tag", base, alias); err != nil {
 		return "", err
 	}
-	names := slices.Clone(packages)
-	failure := "configured extra packages build failed"
-	if git {
-		names = append(names, "git", "ca-certificates")
-		failure = "mandatory Git baseline provisioning failed"
-	}
-	slices.Sort(names)
 	recipe := fmt.Sprintf("FROM %s\nUSER root\nSHELL [\"/bin/sh\", \"-c\"]\n", alias)
-	recipe += "RUN " + packageInstall(slices.Compact(names), git) + "\n"
+	recipe += "RUN set -eu; set -- '" + strings.Join(names, "' '") + "'; " + nativeInstall + "\n"
 	recipe += "USER 10001:10001\n"
 	args := []string{"build", "--quiet", "--pull=false", "--network=default"}
 	// Docker client proxy config otherwise supplies build args implicitly.
@@ -73,10 +73,13 @@ func preparePackages(ctx context.Context, base string, packages []string, git bo
 
 	id, err := checked(ctx, strings.NewReader(recipe), append(args, "-")...)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", failure, err)
+		return "", fmt.Errorf("worker package build failed: %w", err)
 	}
 	if !imageID.MatchString(id) {
 		return "", errors.New("missing derived image ID")
+	}
+	if check, _, err := inspectWorkerImage(ctx, id); err != nil || check != id {
+		return "", errors.New("derived worker image unavailable or declares persistent volumes")
 	}
 	return id, nil
 }
@@ -86,14 +89,6 @@ const aptGuard = `if grep -qERi '(trusted|allow-insecure|allow-weak|allow-downgr
 const aptOptions = `-o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false -o APT::Get::AllowUnauthenticated=false`
 const aptUpdate = `apt-get ` + aptOptions + ` update --error-on=any; `
 const aptInstall = `DEBIAN_FRONTEND=noninteractive apt-get ` + aptOptions + ` install -y --no-install-recommends --no-allow-unauthenticated `
-
-func packageInstall(names []string, installGit bool) string {
-	script := "set -eu; set -- '" + strings.Join(names, "' '") + "'; " + nativeInstall
-	if installGit {
-		script += "; git --version >/dev/null"
-	}
-	return script
-}
 
 // APT supports + and - action suffixes. Require exact package metadata before
 // installation and verify every exact package is installed afterwards.
@@ -107,7 +102,7 @@ const nativeInstall = `if command -v apt-get >/dev/null 2>&1; then ` + aptGuard 
 	` elif command -v yum >/dev/null 2>&1; then yum -y install "$@"; yum clean all;` +
 	` elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive install --no-recommends "$@"; zypper clean -a;` +
 	` elif command -v pacman >/dev/null 2>&1; then pacman -Syu --noconfirm --needed "$@";` +
-	` else echo "unsupported native package manager; select a trusted image containing the requested packages and Git" >&2; exit 1; fi`
+	` else echo "unsupported native package manager; select a trusted image containing the requested packages" >&2; exit 1; fi`
 
 // The probe has no worker credentials, repository or network.
 func needsGit(ctx context.Context, image, uid, runID string) (bool, error) {
@@ -117,7 +112,7 @@ func needsGit(ctx context.Context, image, uid, runID string) (bool, error) {
 		"--workdir=/", "--entrypoint=/bin/sh", image, "-c", "git --version >/dev/null 2>&1 || exit 1")
 	res, err := docker(ctx, nil, contract.DefaultOutputBytes, args...)
 	if err != nil || res.ExitCode != 0 && res.ExitCode != 1 {
-		return false, errors.Join(err, errors.New("cannot check mandatory Git baseline"), probe.Close())
+		return false, errors.Join(err, errors.New("cannot check worker Git availability"), probe.Close())
 	}
 	return res.ExitCode == 1, nil
 }

@@ -13,7 +13,7 @@ environment:
   # For user: incident only (positive whole MiB; omitted fields retain safe defaults):
   # workspace_scratch_mib: 512
   # tmp_scratch_mib: 128
-  workspace: /workspace
+  # workspace: /workspace  # Override the image working directory.
   shell: /bin/bash
   network: none
   packages: [] # approved extra native packages to install at image-build time
@@ -25,6 +25,7 @@ permissions:
 limits:
   timeout: 10m
   max_iterations: 30
+  history_turns: 12
   # max_tokens: 30000  # Optional cumulative token cutoff; omitted/0 disables it.
   max_output_bytes: 262144
 storage:

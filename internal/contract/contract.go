@@ -85,6 +85,7 @@ type WorkerSpec struct {
 	MaxOutputBytes      int
 }
 type Inventory struct {
+	Workspace              string            `json:"workspace"`
 	Environment            string            `json:"environment,omitempty"`
 	Tools                  map[string]string `json:"tools"`
 	Revisions              map[string]string `json:"revisions"`
@@ -131,6 +132,7 @@ type CommandCall struct {
 	Command Command
 }
 type Decision struct {
+	Unmetered  int           `json:"-"`
 	Calls      []CommandCall `json:"-"`
 	Content    string        `json:"-"` // assistant text accompanying a tool-call batch
 	Report     string        `json:"report,omitempty"`
@@ -138,6 +140,7 @@ type Decision struct {
 	Diagnostic string        `json:"-"` // rejected visible tool arguments, redacted by the engine
 }
 type Input struct {
+	RequireUsage bool
 	Instructions string
 	Task         string
 	Inventory    Inventory
@@ -163,6 +166,7 @@ type Model interface {
 }
 
 type RunMetadata struct {
+	HistoryTurns               int                  `json:"history_turns,omitempty"`
 	ModelID                    string               `json:"model_id,omitempty"`
 	OperatorInstructionsSHA256 string               `json:"operator_instructions_sha256,omitempty"`
 	Timeout                    time.Duration        `json:"timeout_ns,omitempty"`
@@ -196,6 +200,7 @@ type Event struct {
 	ToolCallID string       `json:"tool_call_id,omitempty"`
 }
 type RunResult struct {
+	Unmetered   int       `json:"unmetered_requests,omitempty"`
 	RunID       string    `json:"run_id"`
 	Status      RunStatus `json:"status"`
 	Report      string    `json:"report"`

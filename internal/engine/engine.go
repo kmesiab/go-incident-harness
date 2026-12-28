@@ -54,8 +54,6 @@ func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, er
 	case deps.Model == nil || deps.Environment == nil || deps.Store == nil || deps.Sentinel.Mode.Validate() != nil ||
 		strings.TrimSpace(s.Task) == "" || strings.TrimSpace(s.Instructions) == "" || w.MaxOutputBytes <= 0:
 		return out, errors.New("invalid investigation configuration")
-	case w.Workspace != c.WorkerWorkspace:
-		return out, errors.New("worker workspace must be /workspace")
 	case s.Timeout <= 0 || s.MaxIterations <= 0 || s.MaxTokens < 0:
 		return out, errors.New("positive time and iteration limits and a nonnegative optional token limit required")
 	}
@@ -76,7 +74,7 @@ func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, er
 	rand.Read(id[:])
 	w.RunID = fmt.Sprintf("%x", id)
 	r.out = c.RunResult{RunID: w.RunID, Status: c.StatusIncomplete, StartedAt: time.Now().UTC()}
-	r.input = c.Input{Task: r.text(s.Task), Instructions: r.text(s.Instructions)}
+	r.input = c.Input{RequireUsage: s.MaxTokens > 0, Task: r.text(s.Task), Instructions: r.text(s.Instructions)}
 	if err := r.emit(ctx, &c.Event{Kind: c.EventStarted, Task: r.input.Task, Metadata: r.metadata(s.Metadata)}); err != nil {
 		if r.uncertain {
 			return out, fmt.Errorf("started event append outcome uncertain (run_id=%s): %s", w.RunID, r.text(err.Error()))
@@ -99,6 +97,9 @@ func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, er
 			end()
 			stop()
 			fail("worker cleanup failed", r.worker.Close())
+		}
+		if r.out.Unmetered > 0 {
+			r.out.Report += fmt.Sprintf("\n\nToken count incomplete. Requests without confirmed usage: %d.", r.out.Unmetered)
 		}
 		r.out.FinishedAt = time.Now().UTC()
 		finish, done := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
@@ -177,6 +178,7 @@ func (r *run) investigate(ctx context.Context, w c.WorkerSpec) (err error) {
 		}
 		d, modelErr := r.Model.Decide(ctx, r.input)
 		r.out.Iterations++
+		r.out.Unmetered += d.Unmetered
 		r.out.Tokens += min(max(d.Tokens, 0), math.MaxInt-r.out.Tokens)
 		r.input.Feedback = ""
 		switch {
@@ -204,13 +206,13 @@ func (r *run) investigate(ctx context.Context, w c.WorkerSpec) (err error) {
 			r.out.Status, r.out.Report = c.StatusComplete, report
 			return nil
 		default:
-			err = r.batch(ctx, d)
+			err = r.batch(ctx, d, inv.Workspace)
 		}
 	}
 	return err
 }
 
-func (r *run) batch(ctx context.Context, d c.Decision) error {
+func (r *run) batch(ctx context.Context, d c.Decision, workspace string) error {
 	// Reserve safe IDs first so generated IDs can't shadow later calls.
 	reserved := map[string]bool{}
 	for _, call := range d.Calls {
@@ -229,7 +231,7 @@ func (r *run) batch(ctx context.Context, d c.Decision) error {
 				call.ID += "_"
 			}
 		}
-		cmd := c.Command{Shell: call.Command.Shell, CWD: r.spec.Worker.Workspace}
+		cmd := c.Command{Shell: call.Command.Shell, CWD: workspace}
 		if r.hostSecret(cmd.Shell) {
 			return errors.New("model command contains a host-only secret")
 		}
