@@ -1,0 +1,266 @@
+name: Terminal-Bench 2.1 DeepSeek V4 sample 2
+on:
+  push:
+    branches: [benchmark/v4-log-df9fc983]
+    paths: [.github/workflows/sample-2.yml]
+permissions: {}
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 210
+    env:
+      MODEL: deepseek/deepseek-v4-pro-0813
+      HARNESS: df9fc983675ff348f1850c2eac9351e854974a9673e86b5ca16cf7ef7a8f9732
+      SOURCE: 12b7565679ce5006230b820666353673a133db93
+      PRIOR: '1.616944928'
+    steps:
+      - name: Pull pinned harness
+        run: |
+          git clone --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          git checkout --detach "$HARNESS"
+          test "$(git rev-parse HEAD)" = "$HARNESS"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build and check task inputs
+        run: |
+          set -eo pipefail
+          git init -q upstream
+          git -C upstream fetch --depth=1 https://github.com/harbor-framework/terminal-bench-2-1.git "$SOURCE"
+          test "$(git -C upstream rev-parse FETCH_HEAD)" = "$SOURCE"
+          git -C upstream checkout "$SOURCE" -- tasks
+          make build
+          mkdir shim
+          cat >shim/docker <<'SH'
+          #!/bin/bash
+          set -eu
+          if [[ "$1" == rm && "${!#}" == incident-* && "${!#}" != incident-probe-* ]]; then
+            "$DOCKER_BIN" commit --change "WORKDIR $WD" "${!#}" > "$SNAP" || true
+          fi
+          exec "$DOCKER_BIN" "$@"
+          SH
+          chmod +x shim/docker
+          cat >bench.py <<'PY'
+          import os, json, time, secrets, subprocess as sp, sqlite3, threading, tomllib, shutil, sys
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from decimal import Decimal as D
+          from pathlib import Path
+          from concurrent.futures import ThreadPoolExecutor
+          import urllib.request as ur
+          from urllib.error import HTTPError
+          root=Path.cwd()
+          record=root/'records'
+          record.mkdir()
+          os.umask(0o077)
+          model=os.environ['MODEL']
+          token=os.environ.pop('OPENROUTER_API_KEY')
+          assert token and os.environ['GITHUB_RUN_ATTEMPT']=='1'
+          endpoint='https://openrouter.ai/api/v1/'
+          m=next(x for x in json.load(ur.urlopen(endpoint+'models',timeout=20))['data'] if x['id']==model)
+          print('Model',model,m['context_length'],m['pricing'])
+          assert 'tools' in m['supported_parameters'] and 0<m['context_length']<=1100000
+          for k,v in m['pricing'].items():
+              assert D(v or 0)<=D(dict(prompt='0.00000132',completion='0.00000396',input_cache_read='0.00000132').get(k,'0'))
+          # Reserve full context input plus the maximum requested output before forwarding.
+          cv=threading.Condition()
+          spent=D(os.environ['PRIOR'])
+          assert D('.016944928')<=spent<D('9.90')
+          limit=D('9.90')
+          held=D(0)
+          charges={}
+          uncertain=False
+          pending={}
+          def used():
+              req=ur.Request(endpoint+'key',headers={'Authorization':'Bearer '+token})
+              val=json.load(ur.urlopen(req,timeout=20),parse_float=D)['data']['usage']
+              return D(val)
+          initial=used()
+          class Proxy(BaseHTTPRequestHandler):
+              def log_message(self,*a): pass
+              def do_POST(self):
+                  global held,spent,uncertain
+                  name=pending.get(self.headers.get('Authorization'))
+                  if not name or self.path!='/chat/completions': return self.send_error(403)
+                  q=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                  if q['model']!=model or q.get('stream'):return self.send_error(400)
+                  q['provider']={'max_price':{'prompt':1.32,'completion':3.96,'request':0}}
+                  # Avoid a large single response consuming the entire sample budget.
+                  q['max_tokens']=32768
+                  reserve=D('1.60')
+                  with cv:
+                      while not uncertain and spent+reserve<=limit and spent+held+reserve>limit:cv.wait()
+                      if uncertain or spent+reserve>limit or charges[name]>=D('0.30'):
+                          print('CUTOFF',name,spent,charges[name])
+                          return self.send_error(402)
+                      held+=reserve
+                  cost=None
+                  try:
+                      req=ur.Request(endpoint+'chat/completions',json.dumps(q).encode(),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+                      with ur.urlopen(req,timeout=180) as res: raw=res.read()
+                      reply=json.loads(raw,parse_float=D)
+                      amount=D(reply['usage']['cost'])
+                      assert 0<=amount<=reserve
+                      cost=amount
+                      with (record/name/'meter.jsonl').open('a') as f:
+                          print(json.dumps({k:reply.get(k) for k in ['id','model','provider','usage']},default=str),file=f)
+                  except HTTPError as e:
+                      print('ROUTER',name,e.code)
+                      if e.code in (429, 502, 503, 504):
+                          time.sleep(4)
+                          if used()-initial<=spent-D(os.environ['PRIOR'])+D('0.00001'):
+                              cost=D(0)
+                              return self.send_error(e.code)
+                  except Exception as exc:
+                      print('UNCONFIRMED',name,type(exc).__name__,getattr(exc,'code',None))
+                  finally:
+                      with cv:
+                          held-=reserve
+                          if cost is None:
+                              uncertain=True
+                              cost=reserve
+                          spent+=cost
+                          charges[name]+=cost
+                          cv.notify_all()
+                  if uncertain: return self.send_error(402)
+                  self.send_response(200)
+                  self.send_header('Content-Type','application/json')
+                  self.end_headers()
+                  self.wfile.write(raw)
+          server=ThreadingHTTPServer(('127.0.0.1',0),Proxy)
+          server.daemon_threads=False
+          threading.Thread(target=server.serve_forever,daemon=True).start()
+          docker=shutil.which('docker')
+          def run(*cmd,cwd=None,timeout=600,env=None,check=True):
+              return sp.run(cmd,stdout=sp.PIPE,stderr=sp.STDOUT,cwd=cwd,env=env,timeout=timeout,check=check)
+          def dk(*cmd,**kw):
+              return run(docker,*cmd,**kw).stdout.decode().strip()
+          def grade(d,img,wd,label,t):
+              container='grade-'+d.name+'-'+label
+              folder=d/label
+              (folder/'verifier').mkdir(parents=True)
+              e=t['environment']
+              try:
+                  dk('create','--name',container,'--cpus',str(e['cpus']),'--memory',str(e['memory_mb'])+'m','-w',wd,'--entrypoint','/bin/bash',img,'/tests/test.sh')
+                  dk('cp',str(root/'upstream/tasks'/d.name/'tests'),container+':/tests')
+                  dk('cp',str(folder),container+':/logs')
+                  data=run(docker,'start','-a',container,check=False,timeout=t['verifier']['timeout_sec'])
+                  (folder/'grader.log').write_bytes(data.stdout)
+                  dk('cp',container+':/logs/verifier/.',str(folder/'verifier'))
+                  checks=json.loads((folder/'verifier/ctrf.json').read_text())['results']['summary']
+                  value=float((folder/'verifier/reward.txt').read_text())
+                  assert checks['tests']>0 and checks['passed']+checks['failed']==checks['tests'] and value in (0,1)
+                  print('GRADE',d.name,label,checks['passed'],checks['tests'],value)
+                  return value
+              finally:
+                  dk('rm','-fv',container,check=False)
+          def task(name):
+              if uncertain or spent+D('1.6')>limit: return
+              d=record/name
+              d.mkdir()
+              charges[name]=D(0)
+              src=root/'upstream/tasks'/name
+              net='tb-'+name
+              phase='prepare'
+              image=None
+              try:
+                  t=tomllib.loads((src/'task.toml').read_text())
+                  e=t['environment']
+                  tag=e['docker_image']
+                  assert tag.startswith('alexgshaw/') and e['cpus']<=2 and e['memory_mb']<=4096
+                  print('BEGIN',name,t['metadata']['difficulty'])
+                  dk('pull',tag,timeout=300)
+                  meta=json.loads(dk('image','inspect',tag))[0]
+                  image=meta['RepoDigests'][0]
+                  wd=meta['Config']['WorkingDir'] or '/app'
+                  print('IMAGE',name,image,wd)
+                  assert not meta['Config'].get('Volumes') and wd!='/'
+                  dk('run','--rm','--network','none','--entrypoint','/bin/bash',image,'-c','true')
+                  phase='baseline'
+                  if name not in ['fix-git','cancel-async-tasks','build-cython-ext','query-optimize'] and grade(d,image,wd,'base',t)!=0:return
+                  if uncertain or spent+D('1.60')>limit:return
+                  phase='validate'
+                  dk('network','create',net)
+                  shutil.copy(src/'instruction.md',d)
+                  shutil.copy('prompts/incident.md',d)
+                  cfg={'version':1,'sentinel':'auto','agent':{'role':'Senior DevOps Engineer','model':model,'instructions':'incident.md','endpoint':f'http://127.0.0.1:{server.server_port}/chat/completions','allow_loopback_http':True,'api_key_env':'LOCAL_AUTH'},'environment':{'image':image,'user':'root','workspace':wd,'shell':'/bin/bash','network':net,'tools':[],'packages':[]},'repositories':[],'credentials':{},'permissions':{'mode':'read-only'},'limits':{'timeout':str(int(t['agent']['timeout_sec']))+'s','max_iterations':1000,'max_tokens':0,'max_output_bytes':1048576},'storage':{'driver':'sqlite','path':'./data/runs.db'},'output':{'format':'markdown','directory':'./reports'}}
+                  (d/'run.yaml').write_text(json.dumps(cfg))
+                  cli=str(root/'bin/incident')
+                  run(cli,'validate','--config','run.yaml',cwd=d)
+                  local=secrets.token_hex(32)
+                  pending['Bearer '+local]=name
+                  env=dict(os.environ,LOCAL_AUTH=local,DOCKER_BIN=docker,PATH=str(root/'shim')+':'+os.environ['PATH'],SNAP=str(d/'snapshot.id'),WD=wd)
+                  phase='run'
+                  start=time.monotonic()
+                  result=run(cli,'run','--config','run.yaml','--task',(d/'instruction.md').read_text().rstrip('\n'),cwd=d,env=env,check=False,timeout=t['agent']['timeout_sec']+180)
+                  seconds=round(time.monotonic()-start,1)
+                  (d/'run.log').write_bytes(result.stdout)
+                  db=sqlite3.connect('file:'+str(d/'data/runs.db')+'?mode=ro',uri=True)
+                  rid,raw=db.execute('select id,result_json from runs').fetchone()
+                  outcome=json.loads(raw)
+                  events=run(cli,'replay','--config','run.yaml','--run-id',rid,cwd=d).stdout
+                  (d/'events.jsonl').write_bytes(events)
+                  commands=sum(json.loads(l).get('kind')=='command' for l in events.splitlines())
+                  print('TRIAL',name,outcome['status'],seconds,commands,outcome['tokens'],charges[name])
+                  phase='verifier'
+                  snapshot=(d/'snapshot.id').read_text().strip()
+                  assert snapshot.startswith('sha256:')
+                  grade(d,snapshot,wd,'final',t)
+              except Exception as ex:
+                  print('ERROR',name,phase,type(ex).__name__,str(getattr(ex,'filename',''))[-60:])
+                  if isinstance(ex,sp.CalledProcessError) and phase in ('prepare','validate'):print(ex.stdout[-280:])
+              finally:
+                  dk('network','rm',net,check=False)
+                  if (d/'snapshot.id').is_file():
+                      snap=(d/'snapshot.id').read_text().strip()
+                      if snap.startswith('sha256:'):dk('image','rm',snap,check=False)
+                  if image:dk('image','rm',tag,check=False)
+                  print('END',name,charges[name],spent)
+          with ThreadPoolExecutor(max_workers=6) as pool:
+              list(pool.map(task,sys.argv[1:]))
+          server.shutdown()
+          server.server_close()
+          print('BILLED_DELTA',used()-initial)
+          print('LEDGER',spent,'uncertain',uncertain,'reserved',held)
+          assert not held
+          PY
+      - name: Evaluate separate baselines and fresh workers
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: python3 -u bench.py fix-git cancel-async-tasks build-cython-ext multi-source-data-merger polyglot-c-py sparql-university custom-memory-heap-crash cobol-modernization llm-inference-batching-scheduler regex-log constraints-scheduling
+      - name: Seal benchmark record
+        if: always() && hashFiles('records/*/run.yaml') != ''
+        run: |
+          cat >receiver.pem <<'PEM'
+          -----BEGIN CERTIFICATE-----
+          MIIECTCCAnGgAwIBAgIUYVxGaQA4YGb7UGfVwNk3sE6l0vowDQYJKoZIhvcNAQEL
+          BQAwFDESMBAGA1UEAwwJQmVuY2htYXJrMB4XDTI2MTIyODE2NDIyNFoXDTI3MDEw
+          MjE2NDIyNFowFDESMBAGA1UEAwwJQmVuY2htYXJrMIIBojANBgkqhkiG9w0BAQEF
+          AAOCAY8AMIIBigKCAYEAjy11xAqNfLXimbZ3cemdVHRTDcwnpU+CZFDeauMKJSNW
+          IW5WM7CYoIKREbhFg51CSJyLnBs9OIqahPpS13+IYNKm+0fLn/n0/E8oq67FbOve
+          kD5ET4xlNmkzEG72V7vAVuiGU6wIby7EYjkn/9Sv+R8bTKEUl5IOFMm+Q1KtDJD4
+          MPWKBRFb3cz3CsmGOtshJxohbarpVuN+0NYuQZ2Fn/V1eepbzvQq5F8RPoo8zDJq
+          TIRi8oCDV/IGjkE0V5oTMSCNlXld77GhfY6tOY2mC1OkMfo2ltgvsiW7Gl38mHQJ
+          +ofdfO08baFoD35PnkT5HRkf/G1Jj357aQPQuKYLAbFvdOJhsKH8sO1lwh2uJRtL
+          2jYslRvqFadVdrPUS6EG740SGXz/mLP/DDhu05gFUCeq34EAsa9+cTTDBQohLe04
+          yLYxietuiC2eIiMjCtFkaI5Jj+kB18yjuDqUYB2VODNWFo2woxd7rK8QuNPV3RfN
+          Oq0VFJ4hH38u3FhsSKDFAgMBAAGjUzBRMB0GA1UdDgQWBBQzZOCgQ1PdeNzMbFNl
+          y3iCE/9oSzAfBgNVHSMEGDAWgBQzZOCgQ1PdeNzMbFNly3iCE/9oSzAPBgNVHRMB
+          Af8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQAYTMOKAYBQ+BSyiuakz1MCOC5H
+          CAUokyWaBsF3fuG62MnDRSMwYRgF6hLaHD30ZbI1f3H8s8hYCvUJjiuwUoo+thss
+          PDl/Ubzloo/RJDaEIVfryzZKAO+qA/EassfqhqeGYHWA/2yC9MnufoftzneHKGe4
+          vUHU+yFmoEag8judwgO/vF7j5u91TVWAMsL/kGabj7cxLb6BVpJsy/YqgWZgHlj4
+          hOsVw5lgt9Ob8a1IhLWZeWQJ5tzq1/VZTp4TC12p+7KqiS1KD96P8QOmgvtLKR6I
+          UTkQ9QlGutj3PAaB6yOBCb9w47bK09JbO23CvwByacCq+2k1lMEi7Tcb6WJ7365t
+          1Ga8HY8xLY2MIzZBbWqX44Klrjg52Vx/nSTMHUOltOcld12jzrlSxoHhQC06YacZ
+          bJfvirTf8B6dicexnKdgWnsTdhn60TW9xZFJdaPuDwC0xcPD7Ov01eBUxugo2coq
+          17aPDKOEkkB9f+LTfGDLnIBhhi8pNrOBQpCs8N8=
+          -----END CERTIFICATE-----
+          PEM
+          tar -czf - records | openssl cms -encrypt -binary -aes-256-cbc -outform DER -out record.cms receiver.pem
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && hashFiles('record.cms') != ''
+        with:
+          name: sealed-trial
+          path: record.cms
+          retention-days: 2
