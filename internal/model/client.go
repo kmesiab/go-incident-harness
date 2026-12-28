@@ -86,7 +86,35 @@ func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decisi
 		if err != nil {
 			return pending, cmp.Or(ctx.Err(), ErrTransport)
 		}
-		if !in.RequireUsage && attempt < 2 && (resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504) && resp.Header.Get("Retry-After") == "" {
+		retry := !in.RequireUsage && attempt < 2 && resp.Header.Get("Retry-After") == ""
+		var raw []byte
+		code := resp.StatusCode
+		if code == http.StatusOK {
+			raw, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+			if err != nil {
+				resp.Body.Close()
+				return pending, cmp.Or(ctx.Err(), ErrTransport)
+			}
+			if len(raw) > maxResponseBytes {
+				resp.Body.Close()
+				return pending, errors.New("model response exceeds 2 MiB; provider usage unavailable")
+			}
+			if retry {
+				var seen struct {
+					Error   *apiError
+					Choices []choice
+				}
+				if json.Unmarshal(raw, &seen) == nil {
+					if seen.Error == nil && len(seen.Choices) > 0 {
+						seen.Error = seen.Choices[0].Error
+					}
+					if seen.Error != nil {
+						code = seen.Error.Code
+					}
+				}
+			}
+		}
+		if retry && (code == 408 || code == 429 || code == 502 || code == 503 || code == 504) {
 			resp.Body.Close()
 			select {
 			case <-ctx.Done():
@@ -98,13 +126,6 @@ func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decisi
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			return pending, fmt.Errorf("model endpoint rejected request: HTTP %d", resp.StatusCode)
-		}
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-		if err != nil {
-			return pending, cmp.Or(ctx.Err(), ErrTransport)
-		}
-		if len(raw) > maxResponseBytes {
-			return pending, errors.New("model response exceeds 2 MiB; provider usage unavailable")
 		}
 		d, err := decodeResponse(raw)
 		d.Unmetered, d.Uncosted = pending.Unmetered, pending.Uncosted
