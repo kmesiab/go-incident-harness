@@ -39,12 +39,13 @@ in the diff as well. Use concrete types except at dependency boundaries.
 ## 3. Runtime invariants
 
 - The single model tool is `command` with one string argument, `shell`.
-  Every invocation starts in `/workspace`. Pass its shell string as
+  Each command starts in the configured directory, the image working
+  directory or, if neither is set, `/workspace`. Pass its shell string as
   data to the configured shell without reinterpreting or rewriting it.
   Grouped calls run in order and receive matching results. Long-running
   commands return control without being killed by the observation window.
-  Record completed captures before removal. Preserve earlier tool results
-  when a job update arrives.
+  Record completed captures before removal. Keep complete batches in model requests and all results in SQLite.
+  Deliver new job updates even if the original command has left the history window.
 - Optional workstation software is an ordinary CLI supplied by the selected
   image or approved packages. The harness has no vendor-specific startup,
   protocol, or prompt injection for those tools. Harness-owned implementation
@@ -52,7 +53,7 @@ in the diff as well. Use concrete types except at dependency boundaries.
 - Sentinel permits commands in `auto` mode and asks the operator in `prompt` mode.
   It does not install software or manage an escalation workflow.
 - YAML selects the image, extra packages, tools, credentials and repositories.
-  Git is required. Extra packages use the image's native package manager.
+  Configured checkouts require Git. Extra packages use the image's native package manager.
   Only explicitly configured repositories may be pre-checked out, at the
   requested revision, with paths/revisions provided to the model.
 - The selected approved image is pinned before use. Supply only explicitly

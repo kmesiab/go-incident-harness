@@ -38,7 +38,7 @@ func Run(ctx context.Context, c config.Config, req RunRequest) (contract.RunResu
 	}
 
 	client, err := model.New(model.Config{
-		Endpoint: c.Agent.Endpoint, Model: c.Agent.Model, APIKey: key,
+		Endpoint: c.Agent.Endpoint, Model: c.Agent.Model, APIKey: key, HistoryTurns: c.Limits.HistoryTurns,
 		AllowLoopbackHTTP: c.Agent.AllowLoopbackHTTP,
 	})
 	if err != nil {
@@ -58,7 +58,7 @@ func Run(ctx context.Context, c config.Config, req RunRequest) (contract.RunResu
 	instructions := c.TrustedInstructions()
 
 	metadata := &contract.RunMetadata{
-		ModelID: c.Agent.Model, OperatorInstructionsSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(instructions))),
+		ModelID: c.Agent.Model, HistoryTurns: limits.HistoryTurns, OperatorInstructionsSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(instructions))),
 		Timeout: limits.Timeout, MaxIterations: limits.MaxIterations,
 		MaxTokens: limits.MaxTokens, MaxOutputBytes: w.MaxOutputBytes,
 		WorkspaceScratchMiB: w.WorkspaceScratchMiB, TmpScratchMiB: w.TmpScratchMiB,

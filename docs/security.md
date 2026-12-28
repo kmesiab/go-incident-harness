@@ -27,7 +27,7 @@ using it with real data.
 
 | User | Runtime permissions |
 | --- | --- |
-| `incident` (default when omitted) | UID/GID 10001, read-only root filesystem, all capabilities dropped, writable tmpfs at `/workspace` and `/tmp` with [finite quotas](configuration.md#worker). |
+| `incident` (default when omitted) | UID/GID 10001, read-only root filesystem, all capabilities dropped, writable tmpfs at `/workspace` and `/tmp` with [finite quotas](configuration.md#worker). Changing the working directory leaves these mounts in place. Image files under either mount are hidden. |
 | `root` | UID/GID 0 inside the container, writable container filesystem and normal Docker capabilities. The operator manages storage limits. |
 
 Both modes use `no-new-privileges`. Local writes, package installation and

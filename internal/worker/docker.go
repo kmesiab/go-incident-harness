@@ -43,11 +43,10 @@ func (*Docker) Provision(ctx context.Context, s contract.WorkerSpec) (contract.W
 	if s.User == contract.WorkerUserRoot {
 		uid = "0"
 	}
-	image, provenance, err := prepareImage(ctx, s.Image, s.Packages, uid, s.RunID)
+	provenance, err := prepareImage(ctx, &s, uid)
 	if err != nil {
 		return nil, err
 	}
-	s.Image = image
 	c := &container{name: "incident-" + rand.Text(), spec: s, imageProvenance: provenance, revisions: map[string]string{}}
 	if err = c.start(ctx, uid); err == nil {
 		err = c.checkoutRepositories(ctx)
@@ -82,15 +81,13 @@ func (c *container) github() bool {
 func (c *container) start(ctx context.Context, uid string) (err error) {
 	s := c.spec
 	args := append(c.runArgs("--detach", uid), "--init", "--network", s.Network,
-		"--workdir", s.Workspace, "--env", "HOME="+s.Workspace, "--entrypoint="+s.Shell)
+		"--workdir", s.Workspace, "--env", "HOME="+contract.WorkerWorkspace, "--entrypoint="+s.Shell)
 	if uid != "0" {
 		args = append(args, "--read-only", "--cap-drop=ALL",
 			"--tmpfs", fmt.Sprintf("/workspace:rw,nosuid,nodev,exec,size=%dm,uid=10001,gid=10001,mode=0700", s.WorkspaceScratchMiB),
 			"--tmpfs", fmt.Sprintf("/tmp:rw,nosuid,nodev,exec,size=%dm,mode=1777", s.TmpScratchMiB))
 	}
-	check := "git --version"
 	if c.github() {
-		check += " && command -v gh >/dev/null 2>&1"
 		args = append(args, "--env", "GIT_CONFIG_COUNT=2",
 			"--env", "GIT_CONFIG_KEY_0=credential.helper", "--env", "GIT_CONFIG_VALUE_0=",
 			"--env", "GIT_CONFIG_KEY_1=credential.https://github.com.helper", "--env", "GIT_CONFIG_VALUE_1=!gh auth git-credential")
@@ -111,8 +108,15 @@ func (c *container) start(ctx context.Context, uid string) (err error) {
 	if _, err = checked(ctx, nil, append(args, s.Image, "-c", "exec sleep 86400000")...); err != nil {
 		return err
 	}
-	if _, err = c.exec(ctx, s.Workspace, s.Shell, "-c", check); err != nil {
-		return errors.New("mandatory Git baseline unavailable or configured GitHub token requires the gh credential helper")
+	if len(s.Repositories) > 0 {
+		if _, err = c.exec(ctx, s.Workspace, "git", "--version"); err != nil {
+			return errors.New("repository checkout requires Git")
+		}
+	}
+	if c.github() {
+		if _, err = c.exec(ctx, s.Workspace, s.Shell, "-c", "command -v gh"); err != nil {
+			return errors.New("configured GitHub token requires the gh credential helper")
+		}
 	}
 	return nil
 }

@@ -27,6 +27,10 @@ var (
 	safeTool    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,63}$`)
 )
 
+func ValidWorkspace(dir string) bool {
+	return path.IsAbs(dir) && path.Clean(dir) == dir && !strings.ContainsAny(dir, "\x00\r\n")
+}
+
 func ValidateWorkerSpec(s WorkerSpec) error {
 	switch {
 	case s.User != WorkerUserRoot && s.User != WorkerUserIncident:
@@ -39,8 +43,8 @@ func ValidateWorkerSpec(s WorkerSpec) error {
 		return errors.New("invalid environment.tmp_scratch_mib")
 	case !safeImage.MatchString(s.Image):
 		return errors.New("invalid environment.image")
-	case s.Workspace != WorkerWorkspace:
-		return errors.New("environment.workspace must be /workspace")
+	case s.Workspace != "" && !ValidWorkspace(s.Workspace):
+		return errors.New("environment.workspace must be a clean absolute path")
 	case s.Shell != "/bin/bash" && s.Shell != "/bin/sh":
 		return errors.New("environment.shell must be /bin/bash or /bin/sh")
 	case !workerName.MatchString(s.Network) || s.Network == "host" || s.Network == "bridge" || s.Network == "default":
@@ -110,7 +114,7 @@ func ValidateRepositorySource(r Repository) error {
 	if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(r.URL, "\x00\r\n") {
 		return errors.New("invalid repository URL")
 	}
-	local := u.Scheme == "file" && u.Host == "" && path.IsAbs(u.Path) && path.Clean(u.Path) == u.Path && !strings.ContainsAny(u.Path, "\x00\r\n")
+	local := u.Scheme == "file" && u.Host == "" && ValidWorkspace(u.Path)
 	if !local && !(u.Scheme == "https" && u.Hostname() != "") {
 		return errors.New("repository URL requires credential-free HTTPS or absolute file URL")
 	}

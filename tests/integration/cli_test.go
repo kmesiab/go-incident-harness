@@ -3,6 +3,7 @@
 package integration
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	c "github.com/kmesiab/go-incident-harness/internal/contract"
+	"github.com/kmesiab/go-incident-harness/internal/worker"
 )
 
 // Script only the provider. The binary, image build, Git checkout, browser,
@@ -40,7 +44,7 @@ func TestWorkstation(t *testing.T) {
 		switch turn.Add(1) {
 		case 1:
 			var calls []any
-			for i, cmd := range []string{browser, "printf independent; exit 7"} {
+			for i, cmd := range []string{"revision=" + revision + "\n" + browser, "printf independent; exit 7"} {
 				args, _ := json.Marshal(map[string]string{"shell": cmd})
 				calls = append(calls, map[string]any{"type": "function", "id": fmt.Sprint(i), "function": map[string]string{"name": "command", "arguments": string(args)}})
 			}
@@ -61,16 +65,7 @@ func TestWorkstation(t *testing.T) {
 	if err != nil || os.WriteFile(dir+"/prompt", prompt, 0600) != nil {
 		t.Fatal("runtime instructions unavailable")
 	}
-	data := fmt.Sprintf(`version: 1
-agent: {model: test, instructions: prompt, endpoint: %s/chat, api_key_env: TEST_MODEL_KEY, allow_loopback_http: true}
-environment: {image: %s, user: root, network: %s, workspace: /workspace, shell: /bin/bash, packages: [tree]}
-repositories: [{name: app, url: https://github.com/kmesiab/weird-earth, revision: %s}]
-credentials: {postgres: {env: {PGPASSWORD: TEST_PW}}}
-permissions: {mode: read-only}
-limits: {timeout: 10m, max_iterations: 30, max_tokens: 50}
-storage: {driver: sqlite, path: db}
-output: {format: markdown, directory: reports}
-`, server.URL, os.Getenv("BROWSER_IMAGE"), network, revision)
+	data := fmt.Sprintf(workstation, server.URL, os.Getenv("BROWSER_IMAGE"), network, revision)
 	if err := os.WriteFile(cfg, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -96,20 +91,27 @@ output: {format: markdown, directory: reports}
 }
 
 const revision = "b3b45cc34077fb0e93f64ac7561fccc4d0ab9918a5be2e89798dd6e6ac645b40"
-const browser = `set -euo pipefail
-test ! -S /var/run/docker.sock
-test -z "${TEST_MODEL_KEY:-}"
-test -n "$PGPASSWORD"
-printf '%s\n' "$PGPASSWORD"
-command -v tree
-test "$(git -C app rev-parse HEAD)" = "` + revision + `"
-test -s app/internal/dashboard/static/index.html
-sleep 6
-python3 -m http.server 8787 --bind 127.0.0.1 --directory app/internal/dashboard/static >/tmp/server.log 2>&1 &
-server=$!
-trap 'kill "$server"' EXIT
-playwright-mcp --help >/dev/null
-playwright screenshot --browser chromium http://127.0.0.1:8787 /tmp/app.png
-test -s /tmp/app.png
-echo browser-ok
-exit 0`
+
+//go:embed workstation.yaml.tmpl
+var workstation string
+
+//go:embed browser.sh
+var browser string
+
+func TestImageWorkspace(t *testing.T) {
+	build := exec.CommandContext(t.Context(), "docker", "build", "--quiet", "-")
+	build.Stdin = strings.NewReader("FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c\nWORKDIR /app/site\n")
+	id, err := build.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := new(worker.Docker).Provision(t.Context(), c.WorkerSpec{WorkerSettings: c.WorkerSettings{Image: strings.TrimSpace(string(id)), Shell: "/bin/sh"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	res, err := w.Exec(t.Context(), c.Command{Shell: "pwd; ! command -v git"})
+	if err != nil || res.Stdout != "/app/site\n" || res.ExitCode != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
