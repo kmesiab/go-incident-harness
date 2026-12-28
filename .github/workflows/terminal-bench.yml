@@ -1,0 +1,57 @@
+name: Check free model availability and Terminal-Bench baselines
+on:
+  push:
+    branches: [benchmark/free-terminal-85f01b3]
+permissions: {}
+jobs:
+  models:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check availability without inference
+        env:
+          MODEL_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          test -n "$MODEL_KEY"
+          python3 - <<'PY'
+          import json,urllib.request
+          url='https://openrouter.ai/api/v1/models'
+          for m in json.load(urllib.request.urlopen(url))['data']:
+              if m['id'].endswith(':free') and float(m['pricing']['prompt'])==float(m['pricing']['completion'])==0:
+                  print("Free",m['id'],m['context_length'],'tools' in m.get('supported_parameters',[]))
+          PY
+  grade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [fix-git, build-pmars, custom-memory-heap-crash, log-summary-date-ranges]
+    env:
+      TASK: ${{ matrix.task }}
+      SOURCE: 12b7565679ce5006230b820666353673a133db93
+    steps:
+      - name: Grade untouched image
+        run: |
+          set -eo pipefail
+          git init -q
+          git fetch -q --depth=1 https://github.com/harbor-framework/terminal-bench-2-1.git "$SOURCE"
+          git checkout "$SOURCE" -- "tasks/$TASK/task.toml" "tasks/$TASK/instruction.md" "tasks/$TASK/tests"
+          cd "tasks/$TASK"
+          sha256sum instruction.md
+          tag=$(python3 -c 'import tomllib;print(tomllib.load(open("task.toml","rb"))["environment"]["docker_image"])')
+          docker pull "$tag" >pull.log
+          docker image inspect "$tag" --format 'Pinned {{index .RepoDigests 0}} {{.Config.WorkingDir}}'
+          docker run --rm --network none --entrypoint /bin/bash "$tag" -ec 'command -v bash && (command -v git || command -v apt-get)'
+          mkdir -p logs/verifier
+          docker create --name baseline --cpus 1 --memory 2048m --entrypoint /bin/bash "$tag" /tests/test.sh
+          docker cp tests baseline:/tests
+          docker cp logs baseline:/logs
+          timeout 1250 docker start -a baseline >grader.log 2>&1 || echo "Inspect baseline"
+          docker cp baseline:/logs/verifier/. .
+          python3 - <<'PY'
+          import json,pathlib
+          r=pathlib.Path('reward.txt').read_text().strip()
+          d=json.load(open('ctrf.json'))['results']['summary']
+          print('Baseline',d,'reward',r)
+          assert d['failed']>0 and d['passed']+d['failed']==d['tests'] and r=='0'
+          PY
