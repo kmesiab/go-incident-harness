@@ -118,14 +118,6 @@ review [worker permissions](docs/security.md#worker-permissions) and
 | Supply an event, inspect a job or recover a report | [Operations](docs/operations.md) |
 | Review what the host, worker and provider can see | [Security](docs/security.md) |
 
-## Verification
-
-The [Terminal-Bench 2.1 comparison](benchmarks/README.md) found no score
-improvement in the two cases where both prompts completed the task.
-The harness keeps the [original incident prompt](prompts/incident.md). These tasks grade changes to files. The [Docker integration
-test](tests/integration/cli_test.go) uses a scripted model endpoint. A live
-multi-source incident investigation remains an [open requirement](docs/design-contract.md#6-rfc-requirements).
-
 ## Development
 
 Read [AGENTS.md](AGENTS.md) and the [design contract](docs/design-contract.md)
