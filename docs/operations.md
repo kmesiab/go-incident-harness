@@ -190,8 +190,8 @@ It retries a failed connection or truncated response the same way. It stops
 retrying if the provider sends `Retry-After` or the run expires. A failed
 model request does not end the investigation; the next turn tries again
 until the operator time or iteration limit. The saved run records the
-underlying failure cause on a `model_request_failed` event. If the run later
-ends incomplete, the same cause is appended to the saved report. A positive
+underlying failure cause on a `model_request_failed` event. The same cause
+is appended to the saved report, including when the run later completes. A positive
 `max_tokens` disables retries because the harness cannot verify usage for a
 failed request.
 

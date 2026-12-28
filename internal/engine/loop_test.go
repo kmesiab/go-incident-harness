@@ -220,6 +220,16 @@ func TestContinuesAfterModelRequestFailure(t *testing.T) {
 	if err != nil || result.Status != c.StatusComplete || !strings.HasPrefix(result.Report, "done") {
 		t.Fatalf("%+v %v calls=%d", result, err, n.Load())
 	}
+	if !strings.Contains(result.Report, "model request failed:") {
+		t.Fatalf("completed report omitted the underlying cause: %q", result.Report)
+	}
+	stored, err := db.Get(t.Context(), result.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stored.Report, "model request failed:") {
+		t.Fatalf("stored report omitted the underlying cause: %q", stored.Report)
+	}
 	events, err := db.Events(t.Context(), result.RunID)
 	if err != nil {
 		t.Fatal(err)

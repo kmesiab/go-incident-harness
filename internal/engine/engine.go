@@ -99,6 +99,12 @@ func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, er
 			stop()
 			fail("worker cleanup failed", r.worker.Close())
 		}
+		for _, msg := range r.requestFailures {
+			if r.out.Report != "" {
+				r.out.Report += "\n"
+			}
+			r.out.Report += msg
+		}
 		if r.out.Unmetered > 0 {
 			r.out.Report += fmt.Sprintf("\n\nToken count incomplete. Requests without confirmed usage: %d.", r.out.Unmetered)
 		}
@@ -113,9 +119,6 @@ func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, er
 	if err = r.investigate(ctx, w); err != nil {
 		err = errors.New(r.text(err.Error()))
 		r.out.Report = "Investigation incomplete: " + err.Error()
-		for _, msg := range r.requestFailures {
-			r.out.Report += "\n" + msg
-		}
 	}
 	return r.out, err
 }
