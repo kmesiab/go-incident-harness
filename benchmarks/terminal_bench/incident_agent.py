@@ -205,14 +205,8 @@ async def _image_id(container: str) -> str:
 
 
 def _expects_public_network(environment: BaseEnvironment) -> bool:
-    policy = getattr(environment, "_network_policy", None)
-    mode = getattr(getattr(policy, "network_mode", None), "value", None)
-    if mode == "no_network":
-        return False
-    cfg = getattr(environment, "task_env_config", None)
-    if getattr(cfg, "allow_internet", None) is False:
-        return False
-    return True
+    """True when the task's published network mode is public (Harbor's default)."""
+    return environment.task_env_config.network_mode.value == "public"
 
 
 async def _verify_container_network(container: str) -> None:

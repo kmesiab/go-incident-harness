@@ -40,3 +40,16 @@ harbor run \
 `-n 2` is host concurrency only. It does not change task timeouts or grading.
 
 A partial run for a general reading uses `-k 1` and excludes tasks whose published CPU, memory, or GPU request is above this host. That partial run is not the 5-sample suite score.
+
+## Host networking
+
+Harbor starts each task on its own Docker Compose network. On hosts where `iptables-legacy` has `FORWARD` policy `DROP` and Docker's rules only accept traffic from `docker0`, containers on Compose networks cannot reach the internet: DNS fails and outbound TCP times out. The adapter's preflight then stops the run with `container network preflight failed`.
+
+To allow forwarding for Compose bridges on such a host:
+
+```bash
+sudo iptables-legacy -A DOCKER-USER -i br-+ -j ACCEPT
+sudo iptables-legacy -A DOCKER-USER -o br-+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+```
+
+These rules do not persist across reboots.

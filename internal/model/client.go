@@ -164,7 +164,16 @@ func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decisi
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return pending, httpError(resp.StatusCode, resp.Body)
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+			var body struct{ Error *apiError }
+			msg := clip(string(raw))
+			if json.Unmarshal(raw, &body) == nil && body.Error != nil {
+				msg = body.Error.text()
+			}
+			if msg == "" {
+				return pending, fmt.Errorf("model endpoint rejected request: HTTP %d", resp.StatusCode)
+			}
+			return pending, fmt.Errorf("model endpoint rejected request: HTTP %d: %s", resp.StatusCode, msg)
 		}
 		d, err := decodeResponse(raw)
 		d.Unmetered, d.Uncosted = pending.Unmetered, pending.Uncosted
@@ -178,44 +187,19 @@ func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decisi
 	}
 }
 
-func httpError(code int, body io.Reader) error {
-	raw, _ := io.ReadAll(io.LimitReader(body, maxErrorBodyBytes))
-	detail := errorDetail(raw)
-	if detail == "" {
-		return fmt.Errorf("model endpoint rejected request: HTTP %d", code)
-	}
-	return fmt.Errorf("model endpoint rejected request: HTTP %d: %s", code, detail)
-}
-
-func errorDetail(raw []byte) string {
-	var seen struct {
-		Error *apiError `json:"error"`
-	}
-	msg := string(raw)
-	if json.Unmarshal(raw, &seen) == nil && seen.Error != nil {
-		if formatted := formatAPIError(seen.Error); formatted != "" {
-			msg = formatted
-		}
-	}
-	return trimDetail(msg)
-}
-
-func formatAPIError(e *apiError) string {
+// text is the provider's error message, with OpenRouter's upstream detail when present.
+func (e *apiError) text() string {
 	if e == nil {
 		return ""
 	}
 	msg := strings.TrimSpace(e.Message)
-	raw := strings.TrimSpace(e.Metadata.Raw)
-	if msg != "" && raw != "" {
-		return msg + " (" + raw + ")"
+	if raw := strings.TrimSpace(e.Metadata.Raw); raw != "" {
+		msg = strings.TrimSpace(msg + " (" + raw + ")")
 	}
-	if msg != "" {
-		return msg
-	}
-	return raw
+	return clip(msg)
 }
 
-func trimDetail(s string) string {
+func clip(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if len(s) > maxErrorDetailBytes {
 		return s[:maxErrorDetailBytes] + "..."
@@ -223,9 +207,9 @@ func trimDetail(s string) string {
 	return s
 }
 
-func upstreamError(e *apiError) error {
-	if detail := trimDetail(formatAPIError(e)); detail != "" {
-		return fmt.Errorf("%w: %s", ErrUpstream, detail)
+func upstream(e *apiError) error {
+	if msg := e.text(); msg != "" {
+		return fmt.Errorf("%w: %s", ErrUpstream, msg)
 	}
 	return ErrUpstream
 }
