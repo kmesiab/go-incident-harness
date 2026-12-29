@@ -365,3 +365,45 @@ func TestTokenBudgetStopsOnUnconfirmedFailure(t *testing.T) {
 		t.Fatalf("budgeted run sent %d requests after a dropped connection: %+v %v", n.Load(), result, err)
 	}
 }
+
+func TestRecordsReasoningWithoutSendingItBack(t *testing.T) {
+	var n atomic.Int32
+	var second atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"reasoning":"check the cwd first","tool_calls":[{"type":"function","id":"a","function":{"name":"command","arguments":"{\"shell\":\"pwd\"}"}}]}}],"usage":{"total_tokens":5,"cost":0}}`)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		second.Store(string(body))
+		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"done"}}],"usage":{"total_tokens":2,"cost":0}}`)
+	}))
+	defer server.Close()
+	db, err := store.New(t.TempDir() + "/audit.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	deps := engine.Dependencies{Model: testClient(t, server.URL), Environment: execOK{}, Store: db, Sentinel: engine.Sentinel{Mode: c.SentinelAuto}}
+	spec := engine.Spec{Worker: c.WorkerSpec{MaxOutputBytes: c.DefaultOutputBytes}, Task: "test", Instructions: "inspect", Timeout: time.Minute, MaxIterations: 4}
+	result, err := engine.Run(t.Context(), deps, spec)
+	if err != nil || result.Status != c.StatusComplete {
+		t.Fatalf("%+v %v", result, err)
+	}
+	events, err := db.Events(t.Context(), result.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reasoning []c.Event
+	for _, e := range events {
+		if e.Kind == c.EventReasoning {
+			reasoning = append(reasoning, e)
+		}
+	}
+	if len(reasoning) != 1 || reasoning[0].Message != "check the cwd first" || reasoning[0].Batch != 1 {
+		t.Fatalf("reasoning events: %+v", reasoning)
+	}
+	if body, _ := second.Load().(string); body == "" || strings.Contains(body, "check the cwd first") {
+		t.Fatalf("reasoning was sent back to the model: %s", body)
+	}
+}

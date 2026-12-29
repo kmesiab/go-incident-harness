@@ -154,7 +154,10 @@ The start event includes the task, model ID, hash of the role and instruction
 text, limits, configured image and repository requests. Inventory records the
 resolved image, successful checkout revisions, tools and access gaps.
 Subsequent events include commands, prompt decisions, results, job updates,
-protocol rejections and model reports as applicable. A model response's
+protocol rejections and model reports as applicable. When the provider
+returns reasoning text (`message.reasoning`), it is stored as a `reasoning`
+event with the batch number of the decision it preceded, after the same
+redaction as other text. It is never sent back to the model. A model response's
 token count and provider cost are stored on the same event. In a batch of
 commands, both values appear only on the first command event.
 
