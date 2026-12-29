@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -143,5 +144,28 @@ func TestUpstreamErrorIncludesMessage(t *testing.T) {
 	_, err = client.Decide(t.Context(), contract.Input{RequireUsage: true})
 	if !errors.Is(err, ErrUpstream) || !strings.Contains(err.Error(), "bad prompt") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestReasoningEffortSent(t *testing.T) {
+	for _, effort := range []string{"max", ""} {
+		var body string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			body = string(b)
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"done"}}],"usage":{"total_tokens":1,"cost":0}}`)
+		}))
+		client, err := New(Config{Endpoint: srv.URL + "/v1/chat/completions", Model: "m", APIKey: "k", AllowLoopbackHTTP: true, ReasoningEffort: effort})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.Decide(t.Context(), contract.Input{}); err != nil {
+			t.Fatal(err)
+		}
+		srv.Close()
+		sent := strings.Contains(body, `"reasoning":{"effort":"max"}`)
+		if sent != (effort == "max") || (effort == "" && strings.Contains(body, `"reasoning"`)) {
+			t.Fatalf("effort %q: body %s", effort, body)
+		}
 	}
 }

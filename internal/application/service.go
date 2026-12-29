@@ -39,7 +39,7 @@ func Run(ctx context.Context, c config.Config, req RunRequest) (contract.RunResu
 
 	client, err := model.New(model.Config{
 		Endpoint: c.Agent.Endpoint, Model: c.Agent.Model, APIKey: key,
-		AllowLoopbackHTTP: c.Agent.AllowLoopbackHTTP,
+		AllowLoopbackHTTP: c.Agent.AllowLoopbackHTTP, ReasoningEffort: c.Agent.ReasoningEffort,
 	})
 	if err != nil {
 		return empty, err

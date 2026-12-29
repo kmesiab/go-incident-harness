@@ -25,6 +25,8 @@ type Config struct {
 	Model             string
 	APIKey            string
 	AllowLoopbackHTTP bool
+	// ReasoningEffort is sent as-is; the provider rejects values it does not support.
+	ReasoningEffort string
 }
 type Client struct {
 	cfg  Config
@@ -74,6 +76,9 @@ func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decisi
 	body, err := buildRequest(c.cfg.Model, in)
 	if err != nil {
 		return contract.Decision{}, err
+	}
+	if c.cfg.ReasoningEffort != "" {
+		body.Reasoning = &reasoning{Effort: c.cfg.ReasoningEffort}
 	}
 	var pending contract.Decision
 	reqBody, err := json.Marshal(body)
