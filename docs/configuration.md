@@ -15,6 +15,7 @@ file. The CLI resolves `--config` and `--event` from the caller's directory.
 | `agent.endpoint` | Defaults to `https://openrouter.ai/api/v1/chat/completions`. Supply the full Chat Completions URL. |
 | `agent.api_key_env` | Name of the host variable holding the model key. Defaults to `OPENROUTER_API_KEY`. |
 | `agent.allow_loopback_http` | Defaults to false. Setting true permits HTTP for a literal loopback IP, as used by the integration test. |
+| `agent.reasoning_effort` | Optional. Sent to the provider as `reasoning.effort`, for example `max`. Empty sends no reasoning setting, so the provider default applies. The provider rejects unsupported values. |
 
 For a custom provider, specify both the endpoint and the key variable.
 Use HTTPS with a path and no embedded credentials, query or fragment.

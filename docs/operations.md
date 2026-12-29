@@ -181,12 +181,21 @@ check [worker cleanup](security.md#recovery).
 
 ## Model requests
 
-With no token limit, the harness retries HTTP 408, 429, 502, 503 and 504
-after one second and then two seconds. It retries an HTTP 200 response the
-same way when `error.code` or `choices[0].error.code` is one of those values.
-It stops if the provider sends `Retry-After`, the run expires or the
-connection fails. A positive `max_tokens` disables retries because the
-harness cannot verify usage for a failed request.
+The HTTP client sends each model request once. The engine owns retries.
+A failed connection, a truncated response, HTTP 408, 429, 502, 503 or 504,
+or an HTTP 200 response whose `error.code` or `choices[0].error.code` is one
+of those values counts as a failed model request. The engine records its
+cause, waits 1 second, then 2, 4, 8, 16 and at most 32 seconds after
+consecutive failures, and sends the same request again. A failed request
+does not count as an iteration, so a provider that keeps failing ends the run
+only at the operator time limit. Every recorded cause is appended to the
+saved report, including when the run later completes, and is never sent to
+the model. A response that carries `Retry-After` is not retried and ends
+the run, as does any other non-200 status. The error includes the provider's
+message, clipped to 512 bytes.
+
+With a positive `max_tokens`, a failed request whose usage the provider did
+not confirm ends the run, because the provider may have billed it.
 
 The report flags requests with unconfirmed usage. The token total only
 includes usage the provider returned before the request ended. Check the

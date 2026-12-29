@@ -2,7 +2,6 @@ package model
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,18 +9,22 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/kmesiab/go-incident-harness/internal/contract"
 )
 
-const maxResponseBytes = 2 << 20
+const (
+	maxResponseBytes    = 2 << 20
+	maxErrorDetailBytes = 512
+)
 
 type Config struct {
 	Endpoint          string
 	Model             string
 	APIKey            string
 	AllowLoopbackHTTP bool
+	// ReasoningEffort is sent as-is; the provider rejects values it does not support.
+	ReasoningEffort string
 }
 type Client struct {
 	cfg  Config
@@ -54,87 +57,126 @@ func New(cfg Config) (*Client, error) {
 func protocolError(code string) error { return fmt.Errorf("%w: %s", contract.ErrModelProtocol, code) }
 
 var ErrInvalidRequest = errors.New("invalid local model request: invalid_input")
-
-var ErrTransport = errors.New("model request failed")
 var ErrResponseBlocked = errors.New("model response was blocked")
 var ErrUpstream = errors.New("model provider reported a failure")
 
+// Statuses that mean "try again later". The engine owns retrying them.
+var retryable = map[int]bool{408: true, 429: true, 502: true, 503: true, 504: true}
+
+// failed marks a request the engine may retry on a later turn.
+func failed(err error) error { return fmt.Errorf("%w: %v", contract.ErrModelRequest, err) }
+
+// Decide sends one request. It does not retry; the engine decides whether to.
 func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decision, error) {
+	pending := contract.Decision{Unmetered: 1, Uncosted: 1}
 	body, err := buildRequest(c.cfg.Model, in)
 	if err != nil {
 		return contract.Decision{}, err
 	}
-	var pending contract.Decision
+	if c.cfg.ReasoningEffort != "" {
+		body.Reasoning = &reasoning{Effort: c.cfg.ReasoningEffort}
+	}
 	reqBody, err := json.Marshal(body)
 	if err != nil {
-		return pending, ErrInvalidRequest
+		return contract.Decision{}, ErrInvalidRequest
 	}
-	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint, bytes.NewReader(reqBody))
-		if err != nil {
-			return pending, ErrTransport
-		}
-		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json")
-		if err := ctx.Err(); err != nil {
-			return pending, err
-		}
-		pending.Unmetered++
-		pending.Uncosted++
-		resp, err := c.http.Do(req)
-		if err != nil {
-			return pending, cmp.Or(ctx.Err(), ErrTransport)
-		}
-		retry := !in.RequireUsage && attempt < 2 && resp.Header.Get("Retry-After") == ""
-		var raw []byte
-		code := resp.StatusCode
-		if code == http.StatusOK {
-			raw, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-			if err != nil {
-				resp.Body.Close()
-				return pending, cmp.Or(ctx.Err(), ErrTransport)
-			}
-			if len(raw) > maxResponseBytes {
-				resp.Body.Close()
-				return pending, errors.New("model response exceeds 2 MiB; provider usage unavailable")
-			}
-			if retry {
-				var seen struct {
-					Error   *apiError
-					Choices []choice
-				}
-				if json.Unmarshal(raw, &seen) == nil {
-					if seen.Error == nil && len(seen.Choices) > 0 {
-						seen.Error = seen.Choices[0].Error
-					}
-					if seen.Error != nil {
-						code = seen.Error.Code
-					}
-				}
-			}
-		}
-		if retry && (code == 408 || code == 429 || code == 502 || code == 503 || code == 504) {
-			resp.Body.Close()
-			select {
-			case <-ctx.Done():
-				return pending, ctx.Err()
-			case <-time.After(time.Second << attempt):
-				continue
-			}
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return pending, fmt.Errorf("model endpoint rejected request: HTTP %d", resp.StatusCode)
-		}
-		d, err := decodeResponse(raw)
-		d.Unmetered, d.Uncosted = pending.Unmetered, pending.Uncosted
-		if d.Tokens > 0 {
-			d.Unmetered--
-		}
-		if d.Cost != "" {
-			d.Uncosted--
-		}
-		return d, err
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint, bytes.NewReader(reqBody))
+	if err != nil {
+		return contract.Decision{}, err
 	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return pending, cmpErr(ctx, failed(err))
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return pending, cmpErr(ctx, failed(err))
+	}
+	if resp.StatusCode != http.StatusOK {
+		err := statusError(resp.StatusCode, raw)
+		// A provider that sends Retry-After gets no retry, as before.
+		if retryable[resp.StatusCode] && resp.Header.Get("Retry-After") == "" {
+			err = failed(err)
+		}
+		return pending, err
+	}
+	if len(raw) > maxResponseBytes {
+		return pending, errors.New("model response exceeds 2 MiB; provider usage unavailable")
+	}
+	d, err := decodeResponse(raw)
+	if d.Tokens <= 0 {
+		d.Unmetered = 1
+	}
+	if d.Cost == "" {
+		d.Uncosted = 1
+	}
+	var up *upstreamError
+	if errors.As(err, &up) && retryable[up.code] {
+		err = failed(err)
+	}
+	return d, err
+}
+
+// cmpErr reports cancellation instead of the transport error it caused.
+func cmpErr(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
+func statusError(code int, raw []byte) error {
+	var body struct{ Error *apiError }
+	msg := clip(string(raw))
+	if json.Unmarshal(raw, &body) == nil && body.Error != nil {
+		msg = body.Error.text()
+	}
+	if msg == "" {
+		return fmt.Errorf("model endpoint rejected request: HTTP %d", code)
+	}
+	return fmt.Errorf("model endpoint rejected request: HTTP %d: %s", code, msg)
+}
+
+// text is the provider's error message, with OpenRouter's upstream detail when present.
+func (e *apiError) text() string {
+	if e == nil {
+		return ""
+	}
+	msg := strings.TrimSpace(e.Message)
+	if raw := strings.TrimSpace(e.Metadata.Raw); raw != "" {
+		msg = strings.TrimSpace(msg + " (" + raw + ")")
+	}
+	return clip(msg)
+}
+
+func clip(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > maxErrorDetailBytes {
+		return s[:maxErrorDetailBytes] + "..."
+	}
+	return s
+}
+
+type upstreamError struct {
+	code int
+	msg  string
+}
+
+func (e *upstreamError) Error() string {
+	if e.msg == "" {
+		return ErrUpstream.Error()
+	}
+	return ErrUpstream.Error() + ": " + e.msg
+}
+func (e *upstreamError) Unwrap() error { return ErrUpstream }
+
+func upstream(e *apiError) error {
+	if e == nil {
+		return &upstreamError{}
+	}
+	return &upstreamError{code: e.Code, msg: e.text()}
 }

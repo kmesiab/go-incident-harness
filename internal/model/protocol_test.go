@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 	"testing"
@@ -37,13 +38,32 @@ func TestUsageCost(t *testing.T) {
 func TestExactShell(t *testing.T) {
 	const command = "cd /tmp && printf 'a\\nb' | sort"
 	for _, key := range []string{"shell", "command"} {
-		if got, ok := parseShell(content(map[string]string{key: command})); !ok || got != command {
+		if got, ok := parseShell(json.RawMessage(content(map[string]string{key: command}))); !ok || got != command {
 			t.Fatalf("%s: %q %v", key, got, ok)
 		}
 	}
 	for _, s := range []string{`{"command":"a","shell":"b"}`, `{"command":"a","command":"b"}`, `{"command":"a","cwd":"."}`, `{"command":null}`, `{"command":"a"}{}`, `{"command":"\u0000"}`, `{"shell":"a","shell":"b"}`, `{"shell":"a","cwd":"."}`, `{"shell":null}`, `{"shell":"a"}{}`, `{"shell":"\u0000"}`} {
-		if _, ok := parseShell(s); ok {
+		if _, ok := parseShell(json.RawMessage(s)); ok {
 			t.Error("accepted", s)
+		}
+		quoted, _ := json.Marshal(s)
+		if _, ok := parseShell(quoted); ok {
+			t.Error("accepted quoted", s)
+		}
+	}
+	for _, s := range []string{``, `null`, `""`, `"pwd"`, `pwd`, `{}`} {
+		if _, ok := parseShell(json.RawMessage(s)); ok {
+			t.Error("accepted", s)
+		}
+	}
+}
+
+// Arguments arrive as the JSON string the API specifies, or as the object itself.
+func TestArgumentEnvelope(t *testing.T) {
+	for _, args := range []string{`"{\"shell\":\"pwd\"}"`, `{"shell":"pwd"}`, `{"command":"pwd"}`} {
+		d, err := decodeResponse([]byte(`{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"type":"function","id":"a","function":{"name":"command","arguments":` + args + `}}]}}],"usage":{"total_tokens":1}}`))
+		if err != nil || len(d.Calls) != 1 || d.Calls[0].Command.Shell != "pwd" {
+			t.Fatalf("%s: %+v %v", args, d, err)
 		}
 	}
 }
@@ -66,6 +86,11 @@ func TestFullCommandHistory(t *testing.T) {
 	}
 	var results int
 	for _, msg := range m {
+		for _, call := range msg.ToolCalls {
+			if len(call.Function.Arguments) == 0 || call.Function.Arguments[0] != '"' {
+				t.Fatalf("history arguments must be a JSON string: %s", call.Function.Arguments)
+			}
+		}
 		if msg.Role != "tool" {
 			continue
 		}
