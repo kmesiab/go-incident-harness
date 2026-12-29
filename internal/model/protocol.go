@@ -26,6 +26,7 @@ type message struct {
 	ToolCalls  []toolCall      `json:"tool_calls,omitempty"`
 	ToolCallID string          `json:"tool_call_id,omitempty"`
 	Refusal    json.RawMessage `json:"refusal,omitempty"`
+	Reasoning  string          `json:"reasoning,omitempty"` // response only; never set on requests
 }
 type request struct {
 	Model             string     `json:"model"`
@@ -135,6 +136,7 @@ func decodeResponse(raw []byte) (contract.Decision, error) {
 		return d, protocolError("choice_count")
 	}
 	msg := choices[0].Message
+	d.Reasoning = msg.Reasoning
 	if hasPayload(msg.Refusal) || choices[0].FinishReason == "content_filter" {
 		return d, ErrResponseBlocked
 	}

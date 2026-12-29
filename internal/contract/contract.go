@@ -32,6 +32,7 @@ const (
 	EventJobReleaseFailed EventKind = "job_release_failed"
 	EventReport           EventKind = "report"
 	EventProtocolRejected EventKind = "protocol_rejected"
+	EventReasoning        EventKind = "reasoning"
 
 	WorkerWorkspace    = "/workspace"
 	NetworkNone        = "none"
@@ -46,7 +47,7 @@ const (
 
 func (k EventKind) Valid() bool {
 	return slices.Contains([]EventKind{EventStarted, EventInventory, EventCommand, EventCommandApproval, EventResult,
-		EventJobResult, EventJobReleased, EventJobReleaseFailed, EventReport, EventProtocolRejected}, k)
+		EventJobResult, EventJobReleased, EventJobReleaseFailed, EventReport, EventProtocolRejected, EventReasoning}, k)
 }
 func (s RunStatus) Terminal() bool {
 	return s == StatusComplete || s == StatusIncomplete || s == StatusBudgetExhausted
@@ -142,6 +143,7 @@ type Decision struct {
 	Tokens     int           `json:"-"`
 	Cost       json.Number   `json:"-"` // empty means the provider omitted usage.cost
 	Diagnostic string        `json:"-"` // rejected visible tool arguments, redacted by the engine
+	Reasoning  string        `json:"-"` // provider-returned reasoning, recorded but never sent back
 }
 type Input struct {
 	RequireUsage bool

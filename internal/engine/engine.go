@@ -195,6 +195,11 @@ func (r *run) investigate(ctx context.Context, w c.WorkerSpec) (err error) {
 		r.out.Uncosted += d.Uncosted
 		r.out.Tokens += min(max(d.Tokens, 0), math.MaxInt-r.out.Tokens)
 		r.out.Cost = c.AddUSD(r.out.Cost, d.Cost)
+		if strings.TrimSpace(d.Reasoning) != "" {
+			if err = r.emit(ctx, &c.Event{Kind: c.EventReasoning, Message: r.text(d.Reasoning), Batch: r.out.Iterations}); err != nil {
+				return err
+			}
+		}
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
