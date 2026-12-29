@@ -31,6 +31,10 @@ type request struct {
 	Tools             []toolCall `json:"tools"`
 	ToolChoice        string     `json:"tool_choice"`
 	ParallelToolCalls bool       `json:"parallel_tool_calls"`
+	Reasoning         *reasoning `json:"reasoning,omitempty"`
+}
+type reasoning struct {
+	Effort string `json:"effort"`
 }
 
 var command = toolCall{Type: "function", Function: function{
@@ -82,7 +86,7 @@ func buildRequest(model string, in contract.Input) (request, error) {
 	if len(updates) > 0 {
 		return request{}, ErrInvalidRequest
 	}
-	return request{model, messages, []toolCall{command}, "auto", true}, nil
+	return request{Model: model, Messages: messages, Tools: []toolCall{command}, ToolChoice: "auto", ParallelToolCalls: true}, nil
 }
 
 type apiError struct {

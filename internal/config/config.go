@@ -33,6 +33,7 @@ type Agent struct {
 	Endpoint          string
 	APIKeyEnv         string `yaml:"api_key_env"`
 	AllowLoopbackHTTP bool   `yaml:"allow_loopback_http"`
+	ReasoningEffort   string `yaml:"reasoning_effort"`
 }
 
 type ScratchMiB int64
