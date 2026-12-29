@@ -203,5 +203,6 @@ func parseShell(raw json.RawMessage) (string, bool) {
 	closeToken, _ := dec.Token()
 	_, end := dec.Token()
 	shell, ok := value.(string)
-	return shell, ok && open == json.Delim('{') && (key == "shell" || key == "command") && closeToken == json.Delim('}') && end == io.EOF && !strings.ContainsRune(shell, 0)
+	return shell, ok && strings.TrimSpace(shell) != "" && !strings.ContainsRune(shell, 0) &&
+		open == json.Delim('{') && (key == "shell" || key == "command") && closeToken == json.Delim('}') && end == io.EOF
 }

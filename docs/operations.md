@@ -194,8 +194,13 @@ the model. A response that carries `Retry-After` is not retried and ends
 the run, as does any other non-200 status. The error includes the provider's
 message, clipped to 512 bytes.
 
-With a positive `max_tokens`, a failed request whose usage the provider did
-not confirm ends the run, because the provider may have billed it.
+With a positive `max_tokens`, the engine does not retry failed requests.
+It counts any usage the provider reported and stops even if the response
+omits usage, because the provider may have billed the request.
+
+Tool arguments may arrive as an object or a JSON string encoding that
+object. The single `shell` or `command` value must contain a nonblank
+command. The harness preserves its original whitespace.
 
 The report flags requests with unconfirmed usage. The token total only
 includes usage the provider returned before the request ended. Check the

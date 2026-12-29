@@ -186,15 +186,15 @@ func (r *run) investigate(ctx context.Context, w c.WorkerSpec) (err error) {
 		}
 		d, modelErr := r.Model.Decide(ctx, r.input)
 		if !errors.Is(modelErr, c.ErrModelRequest) {
-			// A failed request is retried, not counted, as when the client retried it.
+			// Transport failures leave the current decision and its feedback pending.
 			r.out.Iterations++
 			failures = 0
+			r.input.Feedback = ""
 		}
 		r.out.Unmetered += d.Unmetered
 		r.out.Uncosted += d.Uncosted
 		r.out.Tokens += min(max(d.Tokens, 0), math.MaxInt-r.out.Tokens)
 		r.out.Cost = c.AddUSD(r.out.Cost, d.Cost)
-		r.input.Feedback = ""
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
@@ -203,7 +203,7 @@ func (r *run) investigate(ctx context.Context, w c.WorkerSpec) (err error) {
 		case limit > 0 && d.Tokens <= 0:
 			// A failed request may still have been billed. With a token limit, stop.
 			return errors.Join(modelErr, errors.New("provider did not report positive token usage"))
-		case errors.Is(modelErr, c.ErrModelRequest):
+		case limit == 0 && errors.Is(modelErr, c.ErrModelRequest):
 			msg, _ := bounded(r.text(modelErr.Error()), maxDiagnosticBytes)
 			r.requestFailures = append(r.requestFailures, msg)
 			failures++

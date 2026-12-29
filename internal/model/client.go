@@ -92,17 +92,20 @@ func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decisi
 		return pending, cmpErr(ctx, failed(err))
 	}
 	defer resp.Body.Close()
+	retryAfter := resp.Header.Get("Retry-After") != ""
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if err != nil {
-		return pending, cmpErr(ctx, failed(err))
-	}
 	if resp.StatusCode != http.StatusOK {
 		err := statusError(resp.StatusCode, raw)
-		// A provider that sends Retry-After gets no retry, as before.
-		if retryable[resp.StatusCode] && resp.Header.Get("Retry-After") == "" {
+		if retryable[resp.StatusCode] && !retryAfter {
 			err = failed(err)
 		}
-		return pending, err
+		return pending, cmpErr(ctx, err)
+	}
+	if err != nil {
+		if !retryAfter {
+			err = failed(err)
+		}
+		return pending, cmpErr(ctx, err)
 	}
 	if len(raw) > maxResponseBytes {
 		return pending, errors.New("model response exceeds 2 MiB; provider usage unavailable")
@@ -115,7 +118,7 @@ func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decisi
 		d.Uncosted = 1
 	}
 	var up *upstreamError
-	if errors.As(err, &up) && retryable[up.code] {
+	if !retryAfter && errors.As(err, &up) && retryable[up.code] {
 		err = failed(err)
 	}
 	return d, err

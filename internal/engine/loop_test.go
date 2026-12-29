@@ -251,6 +251,36 @@ func TestContinuesAfterModelRequestFailure(t *testing.T) {
 	}
 }
 
+func TestRetryPreservesProtocolFeedback(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch calls.Add(1) {
+		case 1:
+			fmt.Fprint(w, `{"choices":[]}`)
+		case 2:
+			http.Error(w, "provider detail", http.StatusServiceUnavailable)
+		default:
+			if !strings.Contains(string(body), "Previous tool call error") || strings.Contains(string(body), "provider detail") {
+				t.Error("retry lost protocol feedback or included a provider error")
+			}
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"done"}}]}`)
+		}
+	}))
+	defer server.Close()
+	db, err := store.New(t.TempDir() + "/audit.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	deps := engine.Dependencies{Model: testClient(t, server.URL), Environment: denied{}, Store: db, Sentinel: engine.Sentinel{Mode: c.SentinelAuto}}
+	spec := engine.Spec{Worker: c.WorkerSpec{MaxOutputBytes: c.DefaultOutputBytes}, Task: "test", Instructions: "inspect", Timeout: time.Minute, MaxIterations: 2}
+	result, err := engine.Run(t.Context(), deps, spec)
+	if err != nil || calls.Load() != 3 || result.Iterations != 2 || !strings.Contains(result.Report, "provider detail") {
+		t.Fatalf("%+v %v calls=%d", result, err, calls.Load())
+	}
+}
+
 func TestIncompleteReportKeepsModelRequestCause(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hj, ok := w.(http.Hijacker)
@@ -280,6 +310,29 @@ func TestIncompleteReportKeepsModelRequestCause(t *testing.T) {
 	}
 	if !strings.Contains(result.Report, "model request failed:") {
 		t.Fatalf("saved report omitted the underlying cause: %q", result.Report)
+	}
+}
+
+func TestBudgetedProviderErrorRecordsUsageWithoutRetry(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) > 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		fmt.Fprint(w, `{"error":{"code":503,"message":"busy"},"usage":{"total_tokens":7,"cost":0.1}}`)
+	}))
+	defer server.Close()
+	db, err := store.New(t.TempDir() + "/audit.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	deps := engine.Dependencies{Model: testClient(t, server.URL), Environment: denied{}, Store: db, Sentinel: engine.Sentinel{Mode: c.SentinelAuto}}
+	spec := engine.Spec{Worker: c.WorkerSpec{MaxOutputBytes: c.DefaultOutputBytes}, Task: "test", Instructions: "inspect", Timeout: time.Minute, MaxIterations: 2, MaxTokens: 1000}
+	result, err := engine.Run(t.Context(), deps, spec)
+	if err == nil || calls.Load() != 1 || result.Tokens != 7 || result.Cost != "0.1" || !strings.Contains(result.Report, "busy") {
+		t.Fatalf("%+v %v calls=%d", result, err, calls.Load())
 	}
 }
 
