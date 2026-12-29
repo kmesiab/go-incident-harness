@@ -86,8 +86,11 @@ func buildRequest(model string, in contract.Input) (request, error) {
 }
 
 type apiError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code     int    `json:"code"`
+	Message  string `json:"message"`
+	Metadata struct {
+		Raw string `json:"raw"`
+	} `json:"metadata"`
 }
 type choice struct {
 	FinishReason string    `json:"finish_reason"`
@@ -116,7 +119,7 @@ func decodeResponse(raw []byte) (contract.Decision, error) {
 	// cumulative budget acceptance and decides whether unknown usage is allowed.
 	d := contract.Decision{Tokens: max(0, out.Usage.TotalTokens), Cost: contract.ParseUSD(out.Usage.Cost)}
 	if out.Error != nil {
-		return d, ErrUpstream
+		return d, upstream(out.Error)
 	}
 	var choices []choice
 	if json.Unmarshal(out.Choices, &choices) != nil {
@@ -130,7 +133,7 @@ func decodeResponse(raw []byte) (contract.Decision, error) {
 		return d, ErrResponseBlocked
 	}
 	if choices[0].Error != nil || choices[0].FinishReason == "error" {
-		return d, ErrUpstream
+		return d, upstream(choices[0].Error)
 	}
 
 	switch choices[0].FinishReason {

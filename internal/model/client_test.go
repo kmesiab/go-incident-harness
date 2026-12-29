@@ -1,55 +1,103 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/kmesiab/go-incident-harness/internal/contract"
 )
 
-func TestRetryBackoff(t *testing.T) {
-	ok := `{"choices":[{"finish_reason":"stop","message":{"content":"done"}}],"usage":{"total_tokens":3,"cost":0}}`
+func TestTransportErrorKeepsCause(t *testing.T) {
+	client, err := New(Config{Endpoint: "http://127.0.0.1:1/v1/chat/completions", Model: "m", APIKey: "k", AllowLoopbackHTTP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Decide(t.Context(), contract.Input{RequireUsage: true})
+	if err == nil || !strings.Contains(err.Error(), "model request failed:") || err.Error() == "model request failed" {
+		t.Fatalf("lost cause: %v", err)
+	}
+}
+
+func TestHTTPErrorIncludesBody(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		code int
 		body string
+		want string
 	}{
-		{"429", http.StatusTooManyRequests, ""},
-		{"408", http.StatusRequestTimeout, ""},
-		{"body", http.StatusOK, `{"error":{"code":429,"message":"rate limit"}}`},
-		{"choice", http.StatusOK, `{"choices":[{"finish_reason":"error","error":{"code":502,"message":"down"}}]}`},
+		{"json", http.StatusBadRequest, `{"error":{"code":400,"message":"context length exceeded"}}`, "HTTP 400: context length exceeded"},
+		{"metadata", http.StatusBadRequest, `{"error":{"code":400,"message":"Provider returned error","metadata":{"raw":"max tokens 131072"}}}`, "HTTP 400: Provider returned error (max tokens 131072)"},
+		{"plain", http.StatusBadGateway, "upstream\nreset", "HTTP 502: upstream reset"},
+		{"empty", http.StatusBadRequest, "", "model endpoint rejected request: HTTP 400"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var n atomic.Int32
-			var first, second atomic.Int64
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if n.Add(1) == 1 {
-					first.Store(time.Now().UnixNano())
-					if tc.body != "" {
-						fmt.Fprint(w, tc.body)
-						return
-					}
-					w.WriteHeader(tc.code)
-					return
-				}
-				second.Store(time.Now().UnixNano())
-				fmt.Fprint(w, ok)
+				w.WriteHeader(tc.code)
+				fmt.Fprint(w, tc.body)
 			}))
 			defer srv.Close()
 			client, err := New(Config{Endpoint: srv.URL + "/v1/chat/completions", Model: "m", APIKey: "k", AllowLoopbackHTTP: true})
 			if err != nil {
 				t.Fatal(err)
 			}
-			d, err := client.Decide(t.Context(), contract.Input{})
-			waited := time.Duration(second.Load() - first.Load())
-			if err != nil || n.Load() != 2 || d.Report != "done" || d.Tokens != 3 || d.Cost != "0" || d.Unmetered != 1 || waited < time.Second-50*time.Millisecond {
-				t.Fatalf("%s %+v %v calls=%d waited=%s", tc.name, d, err, n.Load(), waited)
+			_, err = client.Decide(t.Context(), contract.Input{RequireUsage: true})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("%s: got %v, want %q", tc.name, err, tc.want)
+			}
+			if tc.body == "" && err.Error() != tc.want {
+				t.Fatalf("%s: got %q, want %q", tc.name, err.Error(), tc.want)
 			}
 		})
+	}
+}
+
+func TestUpstreamErrorIncludesMessage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"error":{"code":400,"message":"bad prompt"}}`)
+	}))
+	defer srv.Close()
+	client, err := New(Config{Endpoint: srv.URL + "/v1/chat/completions", Model: "m", APIKey: "k", AllowLoopbackHTTP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Decide(t.Context(), contract.Input{RequireUsage: true})
+	if !errors.Is(err, ErrUpstream) || !strings.Contains(err.Error(), "bad prompt") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRetryableFailuresAreRequestFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		code  int
+		body  string
+		retry bool
+	}{
+		{"503", http.StatusServiceUnavailable, "", true},
+		{"429", http.StatusTooManyRequests, `{"error":{"code":429,"message":"slow down"}}`, true},
+		{"body 502", http.StatusOK, `{"error":{"code":502,"message":"down"}}`, true},
+		{"choice 504", http.StatusOK, `{"choices":[{"finish_reason":"error","error":{"code":504,"message":"timeout"}}]}`, true},
+		{"400", http.StatusBadRequest, `{"error":{"code":400,"message":"bad"}}`, false},
+	} {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(tc.code)
+			fmt.Fprint(w, tc.body)
+		}))
+		client, err := New(Config{Endpoint: srv.URL + "/v1/chat/completions", Model: "m", APIKey: "k", AllowLoopbackHTTP: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := client.Decide(t.Context(), contract.Input{})
+		srv.Close()
+		if errors.Is(err, contract.ErrModelRequest) != tc.retry || calls.Load() != 1 || d.Unmetered != 1 {
+			t.Fatalf("%s: %+v %v calls=%d", tc.name, d, err, calls.Load())
+		}
 	}
 }

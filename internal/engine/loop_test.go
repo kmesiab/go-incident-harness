@@ -3,8 +3,10 @@ package engine_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -155,7 +157,7 @@ func TestAuthorizationAndBudget(t *testing.T) {
 	}
 	defer db.Close()
 	deps := engine.Dependencies{Model: testClient(t, server.URL), Environment: denied{}, Store: db, Sentinel: engine.Sentinel{Mode: c.SentinelPrompt}}
-	for _, tc := range []struct{ limit, iterations int }{{0, 1}, {4, 2}, {5, 2}} {
+	for _, tc := range []struct{ limit, iterations int }{{0, 2}, {4, 2}, {5, 2}} {
 		spec := engine.Spec{Worker: c.WorkerSpec{MaxOutputBytes: c.DefaultOutputBytes}, Task: "test", Instructions: "inspect", Timeout: time.Minute, MaxIterations: tc.iterations, MaxTokens: tc.limit}
 		result, err := engine.Run(t.Context(), deps, spec)
 		if err == nil || result.Status != c.StatusBudgetExhausted || result.Tokens != 5 || !result.Finalized {
@@ -177,5 +179,135 @@ func TestAuthorizationAndBudget(t *testing.T) {
 		if err = db.Append(t.Context(), events[0]); err == nil {
 			t.Fatal("duplicate start accepted")
 		}
+	}
+}
+
+func TestContinuesAfterModelRequestFailure(t *testing.T) {
+	var n atomic.Int32
+	var laterBody atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) <= 2 {
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("hijack")
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			conn.Close()
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		laterBody.Store(string(body))
+		if n.Load() == 3 {
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"type":"function","id":"step","function":{"name":"bash","arguments":"{\"command\":\"pwd\"}"}}]}}],"usage":{"total_tokens":5,"cost":0}}`)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"done"}}],"usage":{"total_tokens":2,"cost":0}}`)
+	}))
+	defer server.Close()
+	db, err := store.New(t.TempDir() + "/audit.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	deps := engine.Dependencies{Model: testClient(t, server.URL), Environment: execOK{}, Store: db, Sentinel: engine.Sentinel{Mode: c.SentinelAuto}}
+	spec := engine.Spec{Worker: c.WorkerSpec{MaxOutputBytes: c.DefaultOutputBytes}, Task: "test", Instructions: "inspect", Timeout: time.Minute, MaxIterations: 6}
+	result, err := engine.Run(t.Context(), deps, spec)
+	if err != nil || result.Status != c.StatusComplete || !strings.HasPrefix(result.Report, "done") {
+		t.Fatalf("%+v %v calls=%d", result, err, n.Load())
+	}
+	if !strings.Contains(result.Report, "model request failed:") {
+		t.Fatalf("completed report omitted the underlying cause: %q", result.Report)
+	}
+	stored, err := db.Get(t.Context(), result.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stored.Report, "model request failed:") {
+		t.Fatalf("stored report omitted the underlying cause: %q", stored.Report)
+	}
+	events, err := db.Events(t.Context(), result.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ran bool
+	for _, e := range events {
+		if e.Kind == c.EventCommand && e.Command != nil && e.Command.Shell == "pwd" {
+			ran = true
+		}
+		if e.Kind == c.EventProtocolRejected {
+			t.Fatalf("command rejected: %+v", e)
+		}
+	}
+	if !ran {
+		t.Fatalf("command never reached the terminal: %+v", events)
+	}
+	if body, _ := laterBody.Load().(string); strings.Contains(body, "model request failed") {
+		t.Fatal("failure cause was fed back to the model")
+	}
+}
+
+func TestIncompleteReportKeepsModelRequestCause(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("hijack")
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.Close()
+	}))
+	defer server.Close()
+	db, err := store.New(t.TempDir() + "/audit.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	deps := engine.Dependencies{Model: testClient(t, server.URL), Environment: execOK{}, Store: db, Sentinel: engine.Sentinel{Mode: c.SentinelAuto}}
+	spec := engine.Spec{Worker: c.WorkerSpec{MaxOutputBytes: c.DefaultOutputBytes}, Task: "test", Instructions: "inspect", Timeout: time.Minute, MaxIterations: 2}
+	result, err := engine.Run(t.Context(), deps, spec)
+	if err == nil || result.Status != c.StatusBudgetExhausted || !result.Finalized {
+		t.Fatalf("%+v %v", result, err)
+	}
+	if result.Report == "Investigation incomplete: iteration limit exhausted" || !strings.Contains(result.Report, "model request failed:") {
+		t.Fatalf("saved report omitted the underlying cause: %q", result.Report)
+	}
+}
+
+func TestTokenBudgetStopsOnUnconfirmedFailure(t *testing.T) {
+	var n atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("hijack")
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.Close()
+	}))
+	defer server.Close()
+	db, err := store.New(t.TempDir() + "/audit.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	deps := engine.Dependencies{Model: testClient(t, server.URL), Environment: execOK{}, Store: db, Sentinel: engine.Sentinel{Mode: c.SentinelAuto}}
+	spec := engine.Spec{Worker: c.WorkerSpec{MaxOutputBytes: c.DefaultOutputBytes}, Task: "test", Instructions: "inspect", Timeout: time.Minute, MaxIterations: 5, MaxTokens: 1000}
+	result, err := engine.Run(t.Context(), deps, spec)
+	if err == nil || n.Load() != 1 || result.Status == c.StatusComplete {
+		t.Fatalf("budgeted run sent %d requests after a dropped connection: %+v %v", n.Load(), result, err)
 	}
 }
