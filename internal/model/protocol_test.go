@@ -42,7 +42,7 @@ func TestExactShell(t *testing.T) {
 			t.Fatalf("%s: %q %v", key, got, ok)
 		}
 	}
-	for _, s := range []string{`{"command":"a","shell":"b"}`, `{"command":"a","command":"b"}`, `{"command":"a","cwd":"."}`, `{"command":null}`, `{"command":"a"}{}`, `{"command":"\u0000"}`, `{"shell":"a","shell":"b"}`, `{"shell":"a","cwd":"."}`, `{"shell":null}`, `{"shell":"a"}{}`, `{"shell":"\u0000"}`} {
+	for _, s := range []string{`{"shell":""}`, `{"command":" \t\n"}`, `{"command":"a","shell":"b"}`, `{"command":"a","command":"b"}`, `{"command":"a","cwd":"."}`, `{"command":null}`, `{"command":"a"}{}`, `{"command":"\u0000"}`, `{"shell":"a","shell":"b"}`, `{"shell":"a","cwd":"."}`, `{"shell":null}`, `{"shell":"a"}{}`, `{"shell":"\u0000"}`} {
 		if _, ok := parseShell(json.RawMessage(s)); ok {
 			t.Error("accepted", s)
 		}

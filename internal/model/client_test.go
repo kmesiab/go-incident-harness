@@ -86,6 +86,8 @@ func TestRetryableFailuresAreRequestFailures(t *testing.T) {
 		{"choice 504", http.StatusOK, `{"choices":[{"finish_reason":"error","error":{"code":504,"message":"timeout"}}]}`, true, ""},
 		{"400", http.StatusBadRequest, `{"error":{"code":400,"message":"bad"}}`, false, ""},
 		{"503 Retry-After", http.StatusServiceUnavailable, "", false, "30"},
+		{"body Retry-After", http.StatusOK, `{"error":{"code":429}}`, false, "30"},
+		{"choice Retry-After", http.StatusOK, `{"choices":[{"error":{"code":502}}]}`, false, "30"},
 	} {
 		var calls atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -102,8 +104,39 @@ func TestRetryableFailuresAreRequestFailures(t *testing.T) {
 		}
 		d, err := client.Decide(t.Context(), contract.Input{})
 		srv.Close()
-		if errors.Is(err, contract.ErrModelRequest) != tc.retry || calls.Load() != 1 || d.Unmetered != 1 {
+		if err == nil || errors.Is(err, contract.ErrModelRequest) != tc.retry || calls.Load() != 1 || d.Unmetered != 1 {
 			t.Fatalf("%s: %+v %v calls=%d", tc.name, d, err, calls.Load())
+		}
+	}
+}
+
+func TestTruncatedResponseRespectsStatusAndRetryAfter(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		after  string
+		retry  bool
+	}{
+		{http.StatusOK, "", true},
+		{http.StatusOK, "30", false},
+		{http.StatusUnauthorized, "", false},
+		{http.StatusServiceUnavailable, "30", false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			if tc.after != "" {
+				w.Header().Set("Retry-After", tc.after)
+			}
+			w.WriteHeader(tc.status)
+			fmt.Fprint(w, "partial")
+		}))
+		client, err := New(Config{Endpoint: srv.URL + "/chat", Model: "m", APIKey: "k", AllowLoopbackHTTP: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Decide(t.Context(), contract.Input{})
+		srv.Close()
+		if err == nil || errors.Is(err, contract.ErrModelRequest) != tc.retry {
+			t.Fatalf("HTTP %d Retry-After %q: %v", tc.status, tc.after, err)
 		}
 	}
 }
