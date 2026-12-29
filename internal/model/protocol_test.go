@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -37,14 +38,54 @@ func TestUsageCost(t *testing.T) {
 func TestExactShell(t *testing.T) {
 	const command = "cd /tmp && printf 'a\\nb' | sort"
 	for _, key := range []string{"shell", "command"} {
-		if got, ok := parseShell(content(map[string]string{key: command})); !ok || got != command {
-			t.Fatalf("%s: %q %v", key, got, ok)
+		if got := parseShell(content(map[string]string{key: command})); got != command {
+			t.Fatalf("%s: %q", key, got)
 		}
 	}
-	for _, s := range []string{`{"command":"a","shell":"b"}`, `{"command":"a","command":"b"}`, `{"command":"a","cwd":"."}`, `{"command":null}`, `{"command":"a"}{}`, `{"command":"\u0000"}`, `{"shell":"a","shell":"b"}`, `{"shell":"a","cwd":"."}`, `{"shell":null}`, `{"shell":"a"}{}`, `{"shell":"\u0000"}`} {
-		if _, ok := parseShell(s); ok {
-			t.Error("accepted", s)
+	for _, tc := range []struct{ raw, want string }{
+		{`{"shell":"a","cwd":"."}`, "a"},
+		{`{"command":"a","cwd":"."}`, "a"},
+		{`{"shell":"a","command":"b"}`, "a"},
+		{`{"command":null}`, `{"command":null}`},
+		{`null`, `null`},
+		{`{"cmd":"pwd"}`, `{"cmd":"pwd"}`},
+		{`pwd`, "pwd"},
+		{`"pwd"`, "pwd"},
+		{``, ``},
+		{`{"shell":"\u0000"}`, "\x00"},
+	} {
+		if got := parseShell(tc.raw); got != tc.want {
+			t.Fatalf("%s: got %q want %q", tc.raw, got, tc.want)
 		}
+	}
+}
+
+func TestCommandArgumentsReachDecision(t *testing.T) {
+	decode := func(arguments string) c.Decision {
+		t.Helper()
+		d, err := decodeResponse([]byte(`{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"type":"function","id":"a","function":{"name":"command","arguments":` + arguments + `}}]}}],"usage":{"total_tokens":1}}`))
+		if err != nil || len(d.Calls) != 1 {
+			t.Fatalf("%s: %+v %v", arguments, d, err)
+		}
+		return d
+	}
+	if d := decode(`"{\"command\":\"pwd\"}"`); d.Calls[0].Command.Shell != "pwd" {
+		t.Fatalf("command key: %+v", d.Calls[0])
+	}
+	if d := decode(`{"shell":"pwd","cwd":"/tmp"}`); d.Calls[0].Command.Shell != "pwd" {
+		t.Fatalf("object arguments: %+v", d.Calls[0])
+	}
+	if d := decode(`"{\"cmd\":\"pwd\"}"`); d.Calls[0].Command.Shell != `{"cmd":"pwd"}` {
+		t.Fatalf("raw object text: %+v", d.Calls[0])
+	}
+	for _, empty := range []string{`""`, `null`, `{"shell":"  "}`} {
+		if d, err := decodeResponse([]byte(`{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"type":"function","id":"a","function":{"name":"command","arguments":` + empty + `}}]}}],"usage":{"total_tokens":1}}`)); !errors.Is(err, c.ErrModelProtocol) || !strings.Contains(err.Error(), "empty_command") || len(d.Calls) != 0 {
+			t.Fatalf("empty arguments %s ran: %+v %v", empty, d, err)
+		}
+	}
+	d, err := decodeResponse([]byte(`{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"a","function":{"name":"bash","arguments":"{\"command\":\"pwd\"}"}}]}}],"usage":{"total_tokens":1}}`))
+	if err != nil || len(d.Calls) != 1 || d.Calls[0].Command.Shell != "pwd" {
+		t.Fatalf("non-command tool name: %+v %v", d, err)
 	}
 }
 
@@ -66,6 +107,11 @@ func TestFullCommandHistory(t *testing.T) {
 	}
 	var results int
 	for _, msg := range m {
+		for _, call := range msg.ToolCalls {
+			if len(call.Function.Arguments) == 0 || call.Function.Arguments[0] != '"' {
+				t.Fatalf("history arguments must be a JSON string: %s", call.Function.Arguments)
+			}
+		}
 		if msg.Role != "tool" {
 			continue
 		}
