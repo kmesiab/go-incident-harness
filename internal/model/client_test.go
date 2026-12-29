@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kmesiab/go-incident-harness/internal/contract"
 )
@@ -160,5 +162,48 @@ func TestReasoningEffortSent(t *testing.T) {
 		if strings.Contains(body, `"reasoning":{"effort":"max"}`) != (effort == "max") || (effort == "" && strings.Contains(body, `"reasoning"`)) {
 			t.Fatalf("effort %q: body %s", effort, body)
 		}
+	}
+}
+
+func TestRequestTimeoutRetriesWithoutCancellingRun(t *testing.T) {
+	// A listener that accepts but never replies: the per-request timeout must fire.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { conn.Close() })
+		}
+	}()
+	client, err := New(Config{
+		Endpoint: "http://" + ln.Addr().String() + "/v1/chat/completions", Model: "m", APIKey: "k",
+		AllowLoopbackHTTP: true, RequestTimeout: 50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	_, err = client.Decide(ctx, contract.Input{RequireUsage: true})
+	if !errors.Is(err, contract.ErrModelRequest) {
+		t.Fatalf("want retryable ErrModelRequest, got %v", err)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("run context must stay alive, got %v", ctx.Err())
+	}
+}
+
+func TestDefaultRequestTimeoutApplied(t *testing.T) {
+	c, err := New(Config{Endpoint: "https://openrouter.ai/api/v1/chat/completions", Model: "m", APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.cfg.RequestTimeout != defaultRequestTimeout {
+		t.Fatalf("want %v, got %v", defaultRequestTimeout, c.cfg.RequestTimeout)
 	}
 }
