@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/kmesiab/go-incident-harness/internal/contract"
 )
@@ -16,6 +17,10 @@ import (
 const (
 	maxResponseBytes    = 2 << 20
 	maxErrorDetailBytes = 512
+	// defaultRequestTimeout bounds a single model request so one hung connection
+	// cannot consume the engine's whole run budget. The engine retries the
+	// resulting failure like any other.
+	defaultRequestTimeout = 5 * time.Minute
 )
 
 type Config struct {
@@ -25,6 +30,8 @@ type Config struct {
 	AllowLoopbackHTTP bool
 	// ReasoningEffort is sent as-is; the provider rejects values it does not support.
 	ReasoningEffort string
+	// RequestTimeout bounds one request; New applies defaultRequestTimeout when it is not positive.
+	RequestTimeout time.Duration
 }
 type Client struct {
 	cfg  Config
@@ -47,6 +54,9 @@ func New(cfg Config) (*Client, error) {
 	// Do not send explicitly local HTTP connections through environment proxies.
 	if strings.HasPrefix(strings.ToLower(cfg.Endpoint), "http:") {
 		tr.Proxy = nil
+	}
+	if cfg.RequestTimeout <= 0 {
+		cfg.RequestTimeout = defaultRequestTimeout
 	}
 	return &Client{cfg: cfg, http: &http.Client{
 		Transport:     tr,
@@ -80,7 +90,9 @@ func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decisi
 	if err != nil {
 		return contract.Decision{}, ErrInvalidRequest
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint, bytes.NewReader(reqBody))
+	reqCtx, cancel := context.WithTimeout(ctx, c.cfg.RequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.cfg.Endpoint, bytes.NewReader(reqBody))
 	if err != nil {
 		return contract.Decision{}, err
 	}
