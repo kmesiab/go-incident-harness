@@ -36,6 +36,8 @@ using it with real data.
 | `incident` (default when omitted) | UID/GID 10001, read-only root filesystem, all capabilities dropped, writable tmpfs at `/workspace` and `/tmp` with [finite quotas](configuration.md#worker). Changing the working directory leaves these mounts in place. Image files under either mount are hidden. |
 | `root` | UID/GID 0 inside the container, writable container filesystem and normal Docker capabilities. The operator manages storage limits. |
 
+With `environment.container`, none of the rows above apply: commands run as the existing container's configured user with whatever filesystem, capabilities and networks it was started with. The harness reports those settings to the model but does not change them.
+
 Both modes use `no-new-privileges`. Local writes, package installation and
 remote access depend on the selected mode and network. The required
 `permissions.mode: read-only` setting expresses the operator's intent.

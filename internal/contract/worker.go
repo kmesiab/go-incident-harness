@@ -32,6 +32,9 @@ func ValidWorkspace(dir string) bool {
 }
 
 func ValidateWorkerSpec(s WorkerSpec) error {
+	if s.Container != "" {
+		return validateExternal(s)
+	}
 	switch {
 	case s.User != WorkerUserRoot && s.User != WorkerUserIncident:
 		return errors.New("environment.user must be root or incident")
@@ -80,6 +83,10 @@ func ValidateWorkerSpec(s WorkerSpec) error {
 }
 
 func DefaultWorkerSpec(s WorkerSpec) WorkerSpec {
+	if s.Container != "" {
+		s.MaxOutputBytes = cmp.Or(s.MaxOutputBytes, DefaultOutputBytes)
+		return s
+	}
 	s.User = cmp.Or(s.User, WorkerUserIncident)
 	s.Network = cmp.Or(s.Network, NetworkNone)
 	s.MaxOutputBytes = cmp.Or(s.MaxOutputBytes, DefaultOutputBytes)
@@ -134,4 +141,23 @@ func ContainsHostSecret(value, secret string) bool {
 		return b
 	})
 	return strings.Contains(decoded, secret)
+}
+
+// An existing container is described by Docker, not by configuration, so
+// settings the harness cannot apply to it are refused rather than ignored.
+func validateExternal(s WorkerSpec) error {
+	switch {
+	case !workerRunID.MatchString(s.Container):
+		return errors.New("invalid environment.container")
+	case s.Image != "" || s.User != "" || s.Workspace != "" || s.Network != "" || len(s.Packages) > 0 ||
+		s.WorkspaceScratchMiB != 0 || s.TmpScratchMiB != 0 || len(s.Repositories) > 0 || len(s.Env) > 0:
+		return errors.New("environment.container takes image, user, workspace and network from the container; image, user, workspace, network, packages, scratch quotas, repositories and credentials cannot be set with it")
+	case s.Shell != "/bin/bash" && s.Shell != "/bin/sh":
+		return errors.New("environment.shell must be /bin/bash or /bin/sh")
+	case s.RunID != "" && !workerRunID.MatchString(s.RunID):
+		return errors.New("invalid run ID")
+	case s.MaxOutputBytes < 1:
+		return errors.New("max_output_bytes must be positive")
+	}
+	return checkNames(s.Tools, safeTool, "required tool")
 }

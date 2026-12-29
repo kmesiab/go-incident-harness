@@ -31,6 +31,7 @@ rejects redirects and responses larger than 2 MiB.
 | `environment.user` | Omitted selects `incident` (UID and GID 10001). The example specifies `root` (UID and GID 0). |
 | `environment.workspace` | Optional absolute path for commands and checkouts. Defaults to the image’s `WORKDIR`, then `/workspace` if unset. |
 | `environment.shell` | Required. Choose `/bin/bash` or `/bin/sh`. The image must also provide `/bin/sh` for provisioning. |
+| `environment.container` | Optional. Name or ID of an existing running container that something else created and will remove, such as a benchmark runner. Commands run in it with `docker exec` as its configured user. The harness reads the image, working directory, user and attached networks from `docker inspect` and shows them to the model; it never starts, reconfigures, stops or removes the container, and processes the model leaves running stay running. `image`, `user`, `workspace`, `network`, `packages`, scratch quotas, `repositories` and `credentials` cannot be set with it. |
 | `environment.network` | Defaults to `none`. Remote access requires an existing operator-managed Docker network. The names `host`, `bridge` and `default` are rejected. |
 | `environment.workspace_scratch_mib` | Size of the nonroot `/workspace` tmpfs. Defaults to 512 MiB. |
 | `environment.tmp_scratch_mib` | Nonroot `/tmp` tmpfs size. Defaults to 128 MiB. |

@@ -59,7 +59,7 @@ func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, er
 		return out, errors.New("positive time and iteration limits and a nonnegative optional token limit required")
 	}
 	r := run{Dependencies: deps, spec: s, redactor: newRedactor(s.Secrets, w.Env, w.PublicEnvKeys)}
-	fields := []string{w.Image, w.Workspace, w.Shell, w.Network, w.User}
+	fields := []string{w.Container, w.Image, w.Workspace, w.Shell, w.Network, w.User}
 	for k, v := range w.Env {
 		fields = append(fields, k, v)
 	}

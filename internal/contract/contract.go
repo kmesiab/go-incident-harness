@@ -67,6 +67,9 @@ func (m SentinelMode) Validate() error {
 }
 
 type WorkerSettings struct {
+	// Container names an existing running container managed outside the
+	// harness. When set, image, user, workspace and network come from it.
+	Container string
 	Image     string
 	User      string
 	Workspace string

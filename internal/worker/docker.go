@@ -21,6 +21,8 @@ type Docker struct{}
 type container struct {
 	name            string
 	imageProvenance string
+	network         string
+	external        bool
 	spec            contract.WorkerSpec
 	revisions       map[string]string
 	gaps            []string
@@ -31,6 +33,9 @@ func (*Docker) Provision(ctx context.Context, s contract.WorkerSpec) (contract.W
 	s = contract.DefaultWorkerSpec(s)
 	if err := contract.ValidateWorkerSpec(s); err != nil {
 		return nil, err
+	}
+	if s.Container != "" {
+		return attach(ctx, s)
 	}
 	if s.Network != contract.NetworkNone {
 		network, err := checked(ctx, nil, "network", "inspect", "--format", "{{.Name}} {{.Driver}}", s.Network)
@@ -47,7 +52,7 @@ func (*Docker) Provision(ctx context.Context, s contract.WorkerSpec) (contract.W
 	if err != nil {
 		return nil, err
 	}
-	c := &container{name: "incident-" + rand.Text(), spec: s, imageProvenance: provenance, revisions: map[string]string{}}
+	c := &container{name: "incident-" + rand.Text(), spec: s, imageProvenance: provenance, network: "network policy " + s.Network, revisions: map[string]string{}}
 	if err = c.start(ctx, uid); err == nil {
 		err = c.checkoutRepositories(ctx)
 	}
@@ -126,7 +131,7 @@ func (c *container) exec(ctx context.Context, cwd string, args ...string) (strin
 }
 
 func (c *container) Close() error {
-	if c.closed.Swap(true) {
+	if c.closed.Swap(true) || c.external {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

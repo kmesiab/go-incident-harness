@@ -22,7 +22,7 @@ func (c *container) Inventory(ctx context.Context) (contract.Inventory, error) {
 		return inv, err
 	}
 	distro := cmp.Or(strings.Trim(osRelease, `"`), "Linux (distribution unverified)")
-	inv.Environment = distro + "; standard Unix CLI, shell " + c.spec.Shell + "; network policy " + c.spec.Network + c.imageProvenance
+	inv.Environment = distro + "; standard Unix CLI, shell " + c.spec.Shell + "; " + c.network + c.imageProvenance
 	for _, repo := range c.spec.Repositories {
 		if _, checkedOut := c.revisions[repo.Name]; checkedOut && strings.TrimSpace(repo.Description) != "" {
 			inv.RepositoryDescriptions[repo.Name] = repo.Description
