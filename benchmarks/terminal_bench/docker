@@ -1,0 +1,63 @@
+#!/bin/bash
+# Docker shim for the Terminal-Bench Harbor adapter.
+# The harness creates its own worker container. This shim makes that worker
+# the container Harbor already started for the task, so commands run in the
+# official task environment and Harbor's separate verifier grades that same
+# environment.
+#
+# Required environment:
+#   HARBOR_TASK_CONTAINER  container id or name of the Harbor task container
+#   HARBOR_SHIM_STATE      directory that records the harness worker name
+set -u
+real=/usr/bin/docker
+target="${HARBOR_TASK_CONTAINER:-}"
+state="${HARBOR_SHIM_STATE:-}"
+
+if [[ -z "$target" || -z "$state" ]]; then
+  echo "docker shim: HARBOR_TASK_CONTAINER and HARBOR_SHIM_STATE must be set" >&2
+  exit 1
+fi
+mkdir -p "$state"
+
+mapped() {
+  local name="$1"
+  [[ -f "$state/worker.name" ]] && [[ "$(cat "$state/worker.name")" == "$name" ]]
+}
+
+if [[ "${1:-}" == run ]]; then
+  name=""
+  worker=0
+  prev=""
+  for a in "$@"; do
+    if [[ "$prev" == --name ]]; then name="$a"; fi
+    if [[ "$a" == incident.harness.worker=true ]]; then worker=1; fi
+    prev="$a"
+  done
+  if [[ $worker == 1 && "$name" == incident-* ]]; then
+    printf '%s\n' "$name" > "$state/worker.name"
+    "$real" inspect --format '{{.Id}}' "$target"
+    exit $?
+  fi
+fi
+
+if [[ "${1:-}" == rm ]]; then
+  last="${@: -1}"
+  if mapped "$last"; then
+    rm -f "$state/worker.name"
+    exit 0
+  fi
+fi
+
+if [[ "${1:-}" == exec ]]; then
+  args=()
+  for a in "$@"; do
+    if mapped "$a"; then
+      args+=("$target")
+    else
+      args+=("$a")
+    fi
+  done
+  exec "$real" "${args[@]}"
+fi
+
+exec "$real" "$@"
