@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"strings"
@@ -10,7 +11,7 @@ import (
 
 type function struct {
 	Name        string          `json:"name"`
-	Arguments   string          `json:"arguments,omitempty"`
+	Arguments   json.RawMessage `json:"arguments,omitempty"`
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 }
@@ -32,6 +33,10 @@ type request struct {
 	Tools             []toolCall `json:"tools"`
 	ToolChoice        string     `json:"tool_choice"`
 	ParallelToolCalls bool       `json:"parallel_tool_calls"`
+	Reasoning         *reasoning `json:"reasoning,omitempty"`
+}
+type reasoning struct {
+	Effort string `json:"effort"`
 }
 
 var command = toolCall{Type: "function", Function: function{
@@ -60,7 +65,11 @@ func buildRequest(model string, in contract.Input) (request, error) {
 			messages = append(messages, message{Role: "assistant", Content: e.AssistantContent})
 		}
 		args := content(map[string]string{"shell": e.Command.Shell})
-		call := toolCall{ID: e.ToolCallID, Type: "function", Function: function{Name: "command", Arguments: args}}
+		quoted, err := json.Marshal(args)
+		if err != nil {
+			return request{}, err
+		}
+		call := toolCall{ID: e.ToolCallID, Type: "function", Function: function{Name: "command", Arguments: quoted}}
 		messages[assistant].ToolCalls = append(messages[assistant].ToolCalls, call)
 		messages = append(messages, message{Role: "tool", ToolCallID: e.ToolCallID, Content: content(e.Result)})
 		for len(updates) > 0 && updates[0].AfterExchange == i+1 {
@@ -79,12 +88,15 @@ func buildRequest(model string, in contract.Input) (request, error) {
 	if len(updates) > 0 {
 		return request{}, ErrInvalidRequest
 	}
-	return request{model, messages, []toolCall{command}, "auto", true}, nil
+	return request{Model: model, Messages: messages, Tools: []toolCall{command}, ToolChoice: "auto", ParallelToolCalls: true}, nil
 }
 
 type apiError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code     int    `json:"code"`
+	Message  string `json:"message"`
+	Metadata struct {
+		Raw string `json:"raw"`
+	} `json:"metadata"`
 }
 type choice struct {
 	FinishReason string    `json:"finish_reason"`
@@ -113,7 +125,7 @@ func decodeResponse(raw []byte) (contract.Decision, error) {
 	// cumulative budget acceptance and decides whether unknown usage is allowed.
 	d := contract.Decision{Tokens: max(0, out.Usage.TotalTokens), Cost: contract.ParseUSD(out.Usage.Cost)}
 	if out.Error != nil {
-		return d, ErrUpstream
+		return d, upstream(out.Error)
 	}
 	var choices []choice
 	if json.Unmarshal(out.Choices, &choices) != nil {
@@ -127,7 +139,7 @@ func decodeResponse(raw []byte) (contract.Decision, error) {
 		return d, ErrResponseBlocked
 	}
 	if choices[0].Error != nil || choices[0].FinishReason == "error" {
-		return d, ErrUpstream
+		return d, upstream(choices[0].Error)
 	}
 
 	switch choices[0].FinishReason {
@@ -167,7 +179,7 @@ func decodeResponse(raw []byte) (contract.Decision, error) {
 			reason = "command_arguments"
 		}
 		if reason != "" {
-			d.Diagnostic = call.Function.Arguments
+			d.Diagnostic = string(call.Function.Arguments)
 			return d, protocolError(reason)
 		}
 		ids[call.ID] = true
@@ -178,8 +190,13 @@ func decodeResponse(raw []byte) (contract.Decision, error) {
 }
 
 // Exactly one key, named shell or command. Unmarshal into a struct would silently accept duplicates.
-func parseShell(raw string) (string, bool) {
-	dec := json.NewDecoder(strings.NewReader(raw))
+// Arguments are a JSON string holding the object, or the object itself.
+func parseShell(raw json.RawMessage) (string, bool) {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		raw = json.RawMessage(text)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	open, _ := dec.Token()
 	key, _ := dec.Token()
 	value, _ := dec.Token()

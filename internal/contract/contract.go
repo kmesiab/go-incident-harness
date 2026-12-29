@@ -10,6 +10,7 @@ import (
 )
 
 var ErrModelProtocol = errors.New("malformed model response")
+var ErrModelRequest = errors.New("model request failed")
 var ErrAppendNotStarted = errors.New("event append not started")
 
 type RunStatus string

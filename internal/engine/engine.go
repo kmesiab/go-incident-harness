@@ -40,12 +40,13 @@ type run struct {
 	Dependencies
 	spec Spec
 	redactor
-	out       c.RunResult
-	input     c.Input
-	worker    c.Worker
-	jobs      []*job
-	sequence  int
-	uncertain bool
+	out             c.RunResult
+	input           c.Input
+	worker          c.Worker
+	jobs            []*job
+	sequence        int
+	uncertain       bool
+	requestFailures []string
 }
 
 func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, err error) {
@@ -97,6 +98,12 @@ func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, er
 			end()
 			stop()
 			fail("worker cleanup failed", r.worker.Close())
+		}
+		for _, msg := range r.requestFailures {
+			if r.out.Report != "" {
+				r.out.Report += "\n"
+			}
+			r.out.Report += msg
 		}
 		if r.out.Unmetered > 0 {
 			r.out.Report += fmt.Sprintf("\n\nToken count incomplete. Requests without confirmed usage: %d.", r.out.Unmetered)
@@ -165,6 +172,7 @@ func (r *run) investigate(ctx context.Context, w c.WorkerSpec) (err error) {
 	r.input.Inventory = r.inv(inv)
 	err = r.emit(ctx, &c.Event{Kind: c.EventInventory, Inventory: &r.input.Inventory})
 	limit := r.spec.MaxTokens
+	failures := 0 // consecutive failed model requests, for backoff
 	for err == nil {
 		remaining := limit - r.out.Tokens
 		switch {
@@ -177,21 +185,36 @@ func (r *run) investigate(ctx context.Context, w c.WorkerSpec) (err error) {
 			return err
 		}
 		d, modelErr := r.Model.Decide(ctx, r.input)
-		r.out.Iterations++
+		if !errors.Is(modelErr, c.ErrModelRequest) {
+			// A failed request is retried, not counted, as when the client retried it.
+			r.out.Iterations++
+			failures = 0
+		}
 		r.out.Unmetered += d.Unmetered
 		r.out.Uncosted += d.Uncosted
 		r.out.Tokens += min(max(d.Tokens, 0), math.MaxInt-r.out.Tokens)
 		r.out.Cost = c.AddUSD(r.out.Cost, d.Cost)
 		r.input.Feedback = ""
 		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
 		case limit > 0 && d.Tokens > remaining:
 			return r.exhausted("provider exceeded remaining token allowance")
 		case limit > 0 && d.Tokens <= 0:
+			// A failed request may still have been billed. With a token limit, stop.
 			return errors.Join(modelErr, errors.New("provider did not report positive token usage"))
+		case errors.Is(modelErr, c.ErrModelRequest):
+			msg, _ := bounded(r.text(modelErr.Error()), maxDiagnosticBytes)
+			r.requestFailures = append(r.requestFailures, msg)
+			failures++
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Second << min(failures-1, 5)):
+			}
+			continue
 		case modelErr != nil && !errors.Is(modelErr, c.ErrModelProtocol):
 			return modelErr
-		case ctx.Err() != nil:
-			return ctx.Err()
 		case modelErr != nil || (len(d.Calls) == 0) == (d.Report == ""):
 			r.input.Feedback = "Previous model response did not follow the decision protocol. Return a valid decision using the specified format."
 			msg := r.input.Feedback
