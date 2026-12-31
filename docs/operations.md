@@ -217,6 +217,23 @@ A missing cost is unknown. A free model can report `$0`. If any request
 has no confirmed cost, the run total is marked incomplete. `report`
 prints that stored total on its own line after the model report.
 
+For `https://openrouter.ai`, the harness sends the run ID in the
+`X-Session-Id` header to improve provider and cache affinity throughout the
+run, including retries. Other endpoints receive no such header. OpenRouter
+and the provider decide whether a prefix is cached; cache expiry, routing,
+minimum lengths and changes to earlier messages can prevent a hit. Some
+models require explicit cache breakpoints, which the harness does not add.
+See [OpenRouter's caching guide](https://openrouter.ai/docs/guides/best-practices/prompt-caching)
+for support, pricing and retention. Cached tokens still count toward the
+harness token limit; caching does not cap spending or context growth.
+
+When a decoded HTTP 200 response reports `usage.prompt_tokens_details.cached_tokens`,
+the harness adds it to the stored run total. `report` shows the total and number
+of responses that reported it, including zero hits. Missing or invalid values
+are unknown, not zero; a partial total excludes responses without that field.
+Earlier runs did not record cache usage. The count does not prove savings;
+compare provider charges and account for cache-write costs.
+
 ## Asynchronous commands
 
 One model response can request several commands. The engine submits them in

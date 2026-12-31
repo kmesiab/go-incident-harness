@@ -99,6 +99,9 @@ func (c *Client) Decide(ctx context.Context, in contract.Input) (contract.Decisi
 	req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	if req.URL.Scheme == "https" && strings.EqualFold(req.URL.Hostname(), "openrouter.ai") && in.RunID != "" {
+		req.Header.Set("X-Session-Id", in.RunID)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return pending, cmpErr(ctx, failed(err))

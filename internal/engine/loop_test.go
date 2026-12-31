@@ -59,14 +59,24 @@ func (execOK) Exec(context.Context, c.Command) (c.Result, error) {
 }
 func (execOK) Close() error { return nil }
 
+type recordingModel struct {
+	c.Model
+	ids []string
+}
+
+func (m *recordingModel) Decide(ctx context.Context, in c.Input) (c.Decision, error) {
+	m.ids = append(m.ids, in.RunID)
+	return m.Model.Decide(ctx, in)
+}
+
 func TestRecordsProviderCost(t *testing.T) {
 	var turn atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch turn.Add(1) {
 		case 1:
-			fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"type":"function","id":"a","function":{"name":"command","arguments":"{\"shell\":\"pwd\"}"}},{"type":"function","id":"b","function":{"name":"command","arguments":"{\"shell\":\"ls\"}"}}]}}],"usage":{"total_tokens":5,"cost":0.1}}`)
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"type":"function","id":"a","function":{"name":"command","arguments":"{\"shell\":\"pwd\"}"}},{"type":"function","id":"b","function":{"name":"command","arguments":"{\"shell\":\"ls\"}"}}]}}],"usage":{"total_tokens":5,"cost":0.1,"prompt_tokens_details":{"cached_tokens":3}}}`)
 		case 2:
-			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"done"}}],"usage":{"total_tokens":2,"cost":0.2}}`)
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"done"}}],"usage":{"total_tokens":2,"cost":0.2,"prompt_tokens_details":{"cached_tokens":0}}}`)
 		default:
 			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"free"}}],"usage":{"total_tokens":1,"cost":0}}`)
 		}
@@ -77,12 +87,17 @@ func TestRecordsProviderCost(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	deps := engine.Dependencies{Model: testClient(t, server.URL), Environment: execOK{}, Store: db, Sentinel: engine.Sentinel{Mode: c.SentinelAuto}}
+	model := &recordingModel{Model: testClient(t, server.URL)}
+	deps := engine.Dependencies{Model: model, Environment: execOK{}, Store: db, Sentinel: engine.Sentinel{Mode: c.SentinelAuto}}
 	spec := engine.Spec{Worker: c.WorkerSpec{MaxOutputBytes: c.DefaultOutputBytes}, Task: "test", Instructions: "inspect", Timeout: time.Minute, MaxIterations: 3}
 
 	result, err := engine.Run(t.Context(), deps, spec)
-	if err != nil || result.Status != c.StatusComplete || result.Report != "done" || result.Tokens != 7 || result.Cost != "0.3" || result.Uncosted != 0 {
+	if err != nil || result.Status != c.StatusComplete || result.Report != "done" || result.Tokens != 7 || result.Cost != "0.3" || result.Uncosted != 0 || result.CachedTokens != 3 || result.CacheUsageResponses != 2 {
 		t.Fatalf("%+v %v", result, err)
+	}
+	stored, err := db.Get(t.Context(), result.RunID)
+	if err != nil || stored.CachedTokens != 3 || stored.CacheUsageResponses != 2 || len(model.ids) != 2 || model.ids[0] != result.RunID || model.ids[1] != result.RunID {
+		t.Fatalf("stored=%+v ids=%v err=%v", stored, model.ids, err)
 	}
 	events, err := db.Events(t.Context(), result.RunID)
 	if err != nil {
@@ -111,7 +126,7 @@ func TestRecordsProviderCost(t *testing.T) {
 	}
 
 	free, err := engine.Run(t.Context(), deps, spec)
-	if err != nil || free.Cost != "0" || free.Uncosted != 0 || free.Report != "free" {
+	if err != nil || free.Cost != "0" || free.Uncosted != 0 || free.Report != "free" || free.CacheUsageResponses != 0 || len(model.ids) != 3 || model.ids[2] != free.RunID || free.RunID == result.RunID {
 		t.Fatalf("free model: %+v %v", free, err)
 	}
 }

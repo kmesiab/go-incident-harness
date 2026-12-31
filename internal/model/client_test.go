@@ -15,6 +15,40 @@ import (
 	"github.com/kmesiab/go-incident-harness/internal/contract"
 )
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestOpenRouterSessionHeader(t *testing.T) {
+	for _, endpoint := range []string{"https://openrouter.ai/api/v1/chat/completions", "https://other.example/chat", "https://openrouter.ai.other.example/chat"} {
+		t.Run(endpoint, func(t *testing.T) {
+			client, err := New(Config{Endpoint: endpoint, Model: "m", APIKey: "k"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			client.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				got = append(got, r.Header.Get("X-Session-Id"))
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"choices":[{"finish_reason":"stop","message":{"content":"done"}}]}`))}, nil
+			})
+			for _, id := range []string{"run-a", "run-a", "run-b", ""} {
+				if _, err := client.Decide(t.Context(), contract.Input{RunID: id}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := []string{"", "", "", ""}
+			if endpoint == "https://openrouter.ai/api/v1/chat/completions" {
+				want = []string{"run-a", "run-a", "run-b", ""}
+			}
+			for i := range want {
+				if got[i] != want[i] {
+					t.Fatalf("request %d: got %q, want %q", i, got[i], want[i])
+				}
+			}
+		})
+	}
+}
+
 func TestTransportErrorKeepsCause(t *testing.T) {
 	client, err := New(Config{Endpoint: "http://127.0.0.1:1/v1/chat/completions", Model: "m", APIKey: "k", AllowLoopbackHTTP: true})
 	if err != nil {

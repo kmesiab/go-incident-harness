@@ -35,6 +35,21 @@ func TestUsageCost(t *testing.T) {
 	}
 }
 
+func TestCacheUsage(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  int
+		known bool
+	}{
+		{"0", 0, true}, {"42", 42, true}, {"null", 0, false}, {"-1", 0, false}, {`"bad"`, 0, false},
+	} {
+		d, err := decodeResponse([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"done"}}],"usage":{"prompt_tokens_details":{"cached_tokens":` + tc.value + `}}}`))
+		if err != nil || (d.CachedTokens != nil) != tc.known || (tc.known && *d.CachedTokens != tc.want) {
+			t.Fatalf("cached_tokens=%s: %+v %v", tc.value, d, err)
+		}
+	}
+}
+
 func TestExactShell(t *testing.T) {
 	const command = "cd /tmp && printf 'a\\nb' | sort"
 	for _, key := range []string{"shell", "command"} {

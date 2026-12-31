@@ -95,7 +95,11 @@ func Report(ctx context.Context, path, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return run.Report + "\n" + costLine(run), nil
+	text := run.Report + "\n" + costLine(run)
+	if run.CacheUsageResponses > 0 {
+		text += fmt.Sprintf("\nCached input tokens: %d (reported by %d responses)", run.CachedTokens, run.CacheUsageResponses)
+	}
+	return text, nil
 }
 
 func costLine(r contract.RunResult) string {

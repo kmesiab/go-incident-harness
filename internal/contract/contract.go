@@ -135,17 +135,19 @@ type CommandCall struct {
 	Command Command
 }
 type Decision struct {
-	Unmetered  int           `json:"-"`
-	Uncosted   int           `json:"-"`
-	Calls      []CommandCall `json:"-"`
-	Content    string        `json:"-"` // assistant text accompanying a tool-call batch
-	Report     string        `json:"report,omitempty"`
-	Tokens     int           `json:"-"`
-	Cost       json.Number   `json:"-"` // empty means the provider omitted usage.cost
-	Diagnostic string        `json:"-"` // rejected visible tool arguments, redacted by the engine
-	Reasoning  string        `json:"-"` // provider-returned reasoning, recorded but never sent back
+	Unmetered    int           `json:"-"`
+	Uncosted     int           `json:"-"`
+	Calls        []CommandCall `json:"-"`
+	Content      string        `json:"-"` // assistant text accompanying a tool-call batch
+	Report       string        `json:"report,omitempty"`
+	Tokens       int           `json:"-"`
+	CachedTokens *int          `json:"-"` // nil means the provider omitted cache usage
+	Cost         json.Number   `json:"-"` // empty means the provider omitted usage.cost
+	Diagnostic   string        `json:"-"` // rejected visible tool arguments, redacted by the engine
+	Reasoning    string        `json:"-"` // provider-returned reasoning, recorded but never sent back
 }
 type Input struct {
+	RunID        string
 	RequireUsage bool
 	Instructions string
 	Task         string
@@ -206,18 +208,20 @@ type Event struct {
 	ToolCallID string       `json:"tool_call_id,omitempty"`
 }
 type RunResult struct {
-	Unmetered   int         `json:"unmetered_requests,omitempty"`
-	Uncosted    int         `json:"uncosted_requests,omitempty"`
-	RunID       string      `json:"run_id"`
-	Status      RunStatus   `json:"status"`
-	Report      string      `json:"report"`
-	EvidenceIDs []string    `json:"evidence_ids"`
-	Iterations  int         `json:"iterations"`
-	Tokens      int         `json:"tokens"`
-	Cost        json.Number `json:"cost"`
-	StartedAt   time.Time   `json:"started_at"`
-	FinishedAt  time.Time   `json:"finished_at"`
-	Finalized   bool        `json:"-"`
+	Unmetered           int         `json:"unmetered_requests,omitempty"`
+	Uncosted            int         `json:"uncosted_requests,omitempty"`
+	RunID               string      `json:"run_id"`
+	Status              RunStatus   `json:"status"`
+	Report              string      `json:"report"`
+	EvidenceIDs         []string    `json:"evidence_ids"`
+	Iterations          int         `json:"iterations"`
+	Tokens              int         `json:"tokens"`
+	CachedTokens        int         `json:"cached_tokens,omitempty"`
+	CacheUsageResponses int         `json:"cache_usage_responses,omitempty"`
+	Cost                json.Number `json:"cost"`
+	StartedAt           time.Time   `json:"started_at"`
+	FinishedAt          time.Time   `json:"finished_at"`
+	Finalized           bool        `json:"-"`
 }
 type Store interface {
 	Append(context.Context, Event) error
