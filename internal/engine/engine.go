@@ -75,7 +75,7 @@ func Run(parent context.Context, deps Dependencies, s Spec) (out c.RunResult, er
 	rand.Read(id[:])
 	w.RunID = fmt.Sprintf("%x", id)
 	r.out = c.RunResult{RunID: w.RunID, Status: c.StatusIncomplete, Cost: "0", StartedAt: time.Now().UTC()}
-	r.input = c.Input{RequireUsage: s.MaxTokens > 0, Task: r.text(s.Task), Instructions: r.text(s.Instructions)}
+	r.input = c.Input{RunID: w.RunID, RequireUsage: s.MaxTokens > 0, Task: r.text(s.Task), Instructions: r.text(s.Instructions)}
 	if err := r.emit(ctx, &c.Event{Kind: c.EventStarted, Task: r.input.Task, Metadata: r.metadata(s.Metadata)}); err != nil {
 		if r.uncertain {
 			return out, fmt.Errorf("started event append outcome uncertain (run_id=%s): %s", w.RunID, r.text(err.Error()))
@@ -194,6 +194,10 @@ func (r *run) investigate(ctx context.Context, w c.WorkerSpec) (err error) {
 		r.out.Unmetered += d.Unmetered
 		r.out.Uncosted += d.Uncosted
 		r.out.Tokens += min(max(d.Tokens, 0), math.MaxInt-r.out.Tokens)
+		if d.CachedTokens != nil {
+			r.out.CachedTokens += min(max(*d.CachedTokens, 0), math.MaxInt-r.out.CachedTokens)
+			r.out.CacheUsageResponses++
+		}
 		r.out.Cost = c.AddUSD(r.out.Cost, d.Cost)
 		if strings.TrimSpace(d.Reasoning) != "" {
 			if err = r.emit(ctx, &c.Event{Kind: c.EventReasoning, Message: r.text(d.Reasoning), Batch: r.out.Iterations}); err != nil {

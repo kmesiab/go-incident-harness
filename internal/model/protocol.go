@@ -108,8 +108,9 @@ type response struct {
 	Choices json.RawMessage
 	Error   *apiError
 	Usage   struct {
-		TotalTokens int             `json:"total_tokens"`
-		Cost        json.RawMessage `json:"cost"`
+		TotalTokens         int             `json:"total_tokens"`
+		Cost                json.RawMessage `json:"cost"`
+		PromptTokensDetails json.RawMessage `json:"prompt_tokens_details"`
 	}
 }
 
@@ -125,6 +126,13 @@ func decodeResponse(raw []byte) (contract.Decision, error) {
 	// Report actual usage, including on malformed responses. The engine owns
 	// cumulative budget acceptance and decides whether unknown usage is allowed.
 	d := contract.Decision{Tokens: max(0, out.Usage.TotalTokens), Cost: contract.ParseUSD(out.Usage.Cost)}
+	var details struct {
+		CachedTokens json.RawMessage `json:"cached_tokens"`
+	}
+	var cached int
+	if json.Unmarshal(out.Usage.PromptTokensDetails, &details) == nil && len(details.CachedTokens) > 0 && string(details.CachedTokens) != "null" && json.Unmarshal(details.CachedTokens, &cached) == nil && cached >= 0 {
+		d.CachedTokens = &cached
+	}
 	if out.Error != nil {
 		return d, upstream(out.Error)
 	}

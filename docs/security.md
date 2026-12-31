@@ -14,6 +14,10 @@ configuration, SSH agent or cloud credential directories into the worker.
 | Worker | Sees the configured environment, image contents, working files, command output and accessible network services. |
 | Model provider | Receives instructions, task, inventory, command history and available results after harness redaction. Review the provider's data handling and retention terms. |
 
+OpenRouter also receives the run ID as a session-affinity header. Provider
+prompt caching can retain portions of model input; review the provider's
+cache retention and privacy terms before sending sensitive data.
+
 `environment.network: none` isolates runtime networking. The CLI can still
 reach OpenRouter and builds can still download packages. For remote work,
 provision a dedicated Docker network and enforce DNS and egress restrictions

@@ -23,6 +23,11 @@ The provider must support native tool calls. The host sends requests to
 the configured endpoint. HTTPS can use the host's proxy settings. The client
 rejects redirects and responses larger than 2 MiB.
 
+OpenRouter requests use the run ID for session affinity. Supported providers
+may cache repeated prompt prefixes; this is not guaranteed. The harness does
+not add explicit cache breakpoints for providers that require them. See
+[model requests](operations.md#model-requests) for usage and cost details.
+
 ## Worker
 
 | Field | Behavior |
