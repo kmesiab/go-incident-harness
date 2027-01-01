@@ -1,0 +1,30 @@
+version: 1
+sentinel: auto
+agent:
+  role: Bug Bounty Hunter
+  model: openai/gpt-6.3-astra
+  instructions: ../prompts/bug-bounty.md
+environment:
+  image: incident-worker:bughunter
+  user: root
+  workspace: /workspace
+  shell: /bin/bash
+  # Defaults to none. Attach an operator-provisioned diagnostic network for
+  # live OSV/GHSA/NVD lookups; osv-scanner can also run against a local DB.
+  network: none
+  packages: []
+  tools: [gcc, clang, make, valgrind, osv-scanner, file]
+repositories: []
+credentials: {}
+permissions:
+  mode: read-only
+limits:
+  timeout: 30m
+  max_iterations: 50
+  max_output_bytes: 262144
+storage:
+  driver: sqlite
+  path: ../data/runs.db
+output:
+  format: markdown
+  directory: ../reports

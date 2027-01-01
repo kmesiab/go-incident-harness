@@ -30,6 +30,13 @@ reverse-engineer launch files keep `network: none`. The worker sees image
 contents and configured checkouts. Review whether a sample should run
 before approving commands.
 
+The optional bug-bounty image adds compilers, sanitizers and a pinned
+`osv-scanner` so the worker can reproduce a candidate flaw at runtime. Treat
+the audited source and every reproducer as untrusted. The bug-bounty launch
+file keeps `network: none`; attach an operator-provisioned diagnostic
+network only when live advisory lookups are needed, and scope its
+destinations as above.
+
 ## Worker permissions
 
 The example explicitly selects `root` and `sentinel: auto`. Review both before

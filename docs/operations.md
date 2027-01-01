@@ -45,8 +45,9 @@ default to `--config harness.yaml`. Use `./bin/incident run --help` to list run 
 | `make browser-image` | `incident-worker:browser` | Base tools plus Node, Playwright, playwright-mcp and Chromium |
 | `make enterprise-inventory` | `incident-worker:enterprise` | Base tools plus Azure CLI, Terraform and mongosh. Builds and checks the Linux amd64 image. |
 | `make ghidra-inventory` | `incident-worker:ghidra` | Base tools plus Ghidra 12.2, JDK 25, `analyzeHeadless` and the headless export helpers. Builds and checks the Linux amd64 image. |
+| `make bughunter-inventory` | `incident-worker:bughunter` | Base tools plus GCC, Clang, make, Valgrind and a SHA-256-pinned `osv-scanner`. Builds the Linux amd64 image and checks that both sanitizer toolchains catch an overflow. |
 
-The browser, enterprise and Ghidra targets extend the base independently. To use the
+The browser, enterprise, Ghidra and bug-bounty targets extend the base independently. To use the
 browser image, replace the whole `environment` block with the following.
 This example permits local browser work without outbound access.
 
@@ -110,6 +111,26 @@ network. The harness supplies no worker credentials or repositories to the
 package build. Docker may retain build layers. For repeatable runs, preinstall
 the required tools and pin the resulting image by digest. Configure host CPU,
 memory and disk limits separately.
+
+## Bug-bounty persona
+
+The bug-bounty hunter finds a flaw, proves it with a sanitizer, pins the
+affected versions and checks them against the public advisory record. Build
+the verification workstation, then launch the shipped configuration:
+
+```
+make bughunter-inventory
+./bin/incident validate --config personas/bug-bounty.yaml
+./bin/incident run --config personas/bug-bounty.yaml --task 'Audit the dependencies of the repository in the workspace for memory-safety flaws, reproduce any candidate under a sanitizer, and cross-reference the affected versions against the public advisory record.'
+```
+
+The image carries GCC, Clang, make, Valgrind and `osv-scanner`. The
+[instructions](../prompts/bug-bounty.md) tell the model to compile the
+suspect code with AddressSanitizer or libFuzzer and run it, bisect release
+tags to pin the range, and report privately under a strict disclosure rule.
+The launch file keeps `network: none`; attach an operator-provisioned
+diagnostic network for live OSV, GHSA and NVD lookups, or run `osv-scanner`
+against a local database.
 
 ## Run and recovery
 
@@ -271,6 +292,7 @@ replay and a container cleanup check. `make verify` runs both sets of checks.
 
 [CI](../.github/workflows/ci.yml) also verifies Go modules, runs
 `make vuln-check inventory` and collects coverage. The [enterprise image
-workflow](../.github/workflows/enterprise-image.yml) and [Ghidra image
-workflow](../.github/workflows/ghidra-image.yml) run separately on
+workflow](../.github/workflows/enterprise-image.yml), [Ghidra image
+workflow](../.github/workflows/ghidra-image.yml) and [bug-bounty image
+workflow](../.github/workflows/bughunter-image.yml) run separately on
 selected changes to main or manual dispatch.

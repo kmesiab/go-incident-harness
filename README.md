@@ -23,18 +23,19 @@ That change of direction is why we keep the investigation strategy out of
 the harness. The model can follow the evidence without waiting for a
 developer to anticipate each possible explanation.
 
-### Two personas, one terminal interface
+### Three personas, one terminal interface
 
 We [added the reverse engineer](https://github.com/kmesiab/go-incident-harness/pull/9)
-without changing a line of Go. Both personas use `incident run`. The
+without changing a line of Go, then the bug-bounty hunter the same way.
+All three personas use `incident run`. The
 operator describes the job and equips the workstation in YAML.
 
-| Setting | [Incident response](harness.example.yaml) | [Reverse engineering](personas/reverse-engineer.yaml) |
-| --- | --- | --- |
-| `agent.role` | Senior DevOps Engineer | Reverse Engineer |
-| `agent.instructions` | [Reproduce the problem and test a fix](prompts/incident.md) | [Inspect the binary and cross-check the findings](prompts/reverse-engineer.md) |
-| `environment.image` | `incident-worker:local` | `incident-worker:ghidra` |
-| `environment.tools` | No extra probes | Check for `analyzeHeadless`, `ghidra-analyze`, `java` and `file` |
+| Setting | [Incident response](harness.example.yaml) | [Reverse engineering](personas/reverse-engineer.yaml) | [Bug-bounty hunting](personas/bug-bounty.yaml) |
+| --- | --- | --- | --- |
+| `agent.role` | Senior DevOps Engineer | Reverse Engineer | Bug Bounty Hunter |
+| `agent.instructions` | [Reproduce the problem and test a fix](prompts/incident.md) | [Inspect the binary and cross-check the findings](prompts/reverse-engineer.md) | [Prove the flaw, pin the versions, disclose privately](prompts/bug-bounty.md) |
+| `environment.image` | `incident-worker:local` | `incident-worker:ghidra` | `incident-worker:bughunter` |
+| `environment.tools` | No extra probes | Check for `analyzeHeadless`, `ghidra-analyze`, `java` and `file` | Check for `gcc`, `clang`, `make`, `valgrind`, `osv-scanner` and `file` |
 
 The image supplies the software. The harness checks for the listed
 executables and gives the model one tool, `command`, with a single
