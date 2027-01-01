@@ -116,12 +116,23 @@ memory and disk limits separately.
 
 The bug-bounty hunter finds a flaw, proves it with a sanitizer, pins the
 affected versions and checks them against the public advisory record. Build
-the verification workstation, then launch the shipped configuration:
+the verification workstation, point the persona at a target, then launch it:
 
 ```
 make bughunter-inventory
 ./bin/incident validate --config personas/bug-bounty.yaml
-./bin/incident run --config personas/bug-bounty.yaml --task 'Audit the dependencies of the repository in the workspace for memory-safety flaws, reproduce any candidate under a sanitizer, and cross-reference the affected versions against the public advisory record.'
+./bin/incident run --config personas/bug-bounty.yaml --task 'Audit the third-party dependencies of the repository in your workspace for memory-safety flaws, reproduce any candidate under a sanitizer, and cross-reference the affected versions against the public advisory record.'
+```
+
+The shipped file ships no target: add the repository to audit under
+`repositories`, and the harness checks it out into the workspace over the
+diagnostic network. For example:
+
+```
+repositories:
+  - name: sqlite-vec
+    url: https://github.com/asg017/sqlite-vec
+    revision: v0.1.9
 ```
 
 The image carries GCC, Clang, make, Valgrind and `osv-scanner`. The

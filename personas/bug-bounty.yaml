@@ -17,6 +17,12 @@ environment:
   network: none
   packages: []
   tools: [gcc, clang, make, valgrind, osv-scanner, file]
+# The operator points the hunter at the target to audit; the harness checks it
+# out into the workspace over the diagnostic network. Example:
+# repositories:
+#   - name: sqlite-vec
+#     url: https://github.com/asg017/sqlite-vec
+#     revision: v0.1.9
 repositories: []
 credentials: {}
 permissions:

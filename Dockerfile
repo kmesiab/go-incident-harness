@@ -136,7 +136,8 @@ RUN test "$(dpkg --print-architecture)" = amd64 \
     && rm -rf /var/lib/apt/lists/*
 ARG OSV_SCANNER_VERSION=2.8.1
 ARG OSV_SCANNER_SHA256=57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f
-ARG OSV_SCANNER_URL=https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64
+# Bump OSV_SCANNER_VERSION and OSV_SCANNER_SHA256 together; the URL derives from the version.
+ARG OSV_SCANNER_URL=https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64
 RUN curl -fsSL --retry 3 "$OSV_SCANNER_URL" -o /usr/local/bin/osv-scanner \
     && echo "$OSV_SCANNER_SHA256  /usr/local/bin/osv-scanner" | sha256sum -c - \
     && chmod 0755 /usr/local/bin/osv-scanner \
