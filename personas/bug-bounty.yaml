@@ -6,8 +6,11 @@ agent:
   instructions: ../prompts/bug-bounty.md
 environment:
   image: incident-worker:bughunter
-  user: root
+  user: incident
   workspace: /workspace
+  # Compilation- and fuzzing-heavy workload; larger than the 512/128 defaults.
+  workspace_scratch_mib: 2048
+  tmp_scratch_mib: 512
   shell: /bin/bash
   # Defaults to none. Attach an operator-provisioned diagnostic network for
   # live OSV/GHSA/NVD lookups; osv-scanner can also run against a local DB.
