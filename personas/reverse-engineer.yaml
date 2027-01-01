@@ -2,7 +2,7 @@ version: 1
 sentinel: auto
 agent:
   role: Reverse Engineer
-  model: openai/gpt-6.3-astra
+  model: z-ai/glm-5.4
   instructions: ../prompts/reverse-engineer.md
 environment:
   image: incident-worker:ghidra
