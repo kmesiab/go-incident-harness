@@ -2,7 +2,7 @@ version: 1
 sentinel: auto
 agent:
   role: Bug Bounty Hunter
-  model: openai/gpt-6.3-astra
+  model: deepseek/deepseek-v4-pro
   instructions: ../prompts/bug-bounty.md
 environment:
   image: incident-worker:bughunter
