@@ -76,13 +76,13 @@ make ghidra-inventory
 ./bin/incident run --config personas/reverse-engineer.yaml --task 'Analyze the operator-supplied binary in the workspace and report recovered functions, strings, symbols and call relationships.'
 ```
 
-The default reverse-engineer file uses `openai/gpt-6.3-astra`. Two further
+The default reverse-engineer file uses `z-ai/glm-5.4`. Two further
 top-tier launch files ship with the same persona, Ghidra image and
 [headless skill](../prompts/reverse-engineer.md):
 
 | File | Model |
 | --- | --- |
-| [personas/reverse-engineer.yaml](../personas/reverse-engineer.yaml) | `openai/gpt-6.3-astra` |
+| [personas/reverse-engineer.yaml](../personas/reverse-engineer.yaml) | `z-ai/glm-5.4` |
 | [personas/reverse-engineer-opus.yaml](../personas/reverse-engineer-opus.yaml) | `anthropic/claude-opus-5.6` |
 | [personas/reverse-engineer-gemini.yaml](../personas/reverse-engineer-gemini.yaml) | `google/gemini-4-neon` |
 
