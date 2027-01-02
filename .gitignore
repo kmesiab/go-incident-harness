@@ -13,3 +13,6 @@ __pycache__/
 .npm-cache/
 worker/playwright/node_modules/
 worker/playwright/browsers/
+
+# Local, uncommitted run configs (operator-specific targets)
+*.local.yaml

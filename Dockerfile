@@ -121,5 +121,28 @@ ENV JAVA_HOME=/opt/jdk \
     MAXMEM=2G
 USER 10001:10001
 
+# Optional verification workstation for the bug-bounty-hunter persona.
+# docker build --target bughunter -t incident-worker:bughunter .
+# Compilers and sanitizers prove a candidate flaw at runtime; osv-scanner
+# cross-references dependencies against the OSV/GHSA advisory record. The
+# osv-scanner binary is pinned by SHA-256. The harness treats each as an
+# ordinary CLI tool.
+FROM base AS bughunter
+USER root
+RUN test "$(dpkg --print-architecture)" = amd64 \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+       gcc clang make valgrind binutils file libc6-dev libasan8 libubsan1 libclang-rt-14-dev \
+    && rm -rf /var/lib/apt/lists/*
+ARG OSV_SCANNER_VERSION=2.8.1
+ARG OSV_SCANNER_SHA256=57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f
+# Bump OSV_SCANNER_VERSION and OSV_SCANNER_SHA256 together; the URL derives from the version.
+ARG OSV_SCANNER_URL=https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64
+RUN curl -fsSL --retry 3 "$OSV_SCANNER_URL" -o /usr/local/bin/osv-scanner \
+    && echo "$OSV_SCANNER_SHA256  /usr/local/bin/osv-scanner" | sha256sum -c - \
+    && chmod 0755 /usr/local/bin/osv-scanner \
+    && for tool in gcc clang make valgrind osv-scanner file objdump readelf; do command -v "$tool" || exit 1; done
+USER 10001:10001
+
 # Keep the default build lean and portable for isolated diagnostics/CI.
 FROM base AS minimal
