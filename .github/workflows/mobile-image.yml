@@ -7,6 +7,7 @@ on:
       - .dockerignore
       - Makefile
       - requirements-ios.txt
+      - 'worker/ghidra/**'
       - .github/workflows/mobile-image.yml
   workflow_dispatch:
 permissions:

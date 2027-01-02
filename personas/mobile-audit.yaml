@@ -13,16 +13,21 @@ environment:
   workspace_scratch_mib: 3072
   tmp_scratch_mib: 1024
   shell: /bin/bash
-  # Defaults to an operator-provisioned diagnostic network named diagnostics for
-  # fetching the target APK and for SDK/CVE advisory lookups. The operator must
-  # create that network first (docker network create diagnostics). Set
-  # network: none to audit only an APK already placed in the workspace.
+  # Defaults to an operator-provisioned network named diagnostics, for fetching
+  # the target app and SDK/CVE advisory lookups. The operator must create it and
+  # enforce DNS/egress restrictions outside the harness (block metadata services
+  # and unrelated hosts); a bare `docker network create` does not restrict
+  # destinations. See docs/security.md. Set network: none for an offline audit of
+  # an app baked into a derived image.
   network: diagnostics
   packages: []
   tools: [jadx, apktool, ktool, plistutil, java, file, analyzeHeadless, rg]
-# The operator supplies the app to audit: either drop the .apk (Android) or .ipa
-# (iOS) into the workspace before the run, or let the auditor fetch it over the
-# diagnostic network from a mirror. There is no default target.
+# The operator supplies the app to audit. The worker's /workspace is a fresh
+# tmpfs with no host files copied in, so either bake the .apk/.ipa into a derived
+# image (FROM incident-worker:mobile, COPY it to a path outside /workspace and
+# /tmp) and name that path in the task, or give a download URL in the task and
+# let the auditor fetch it over the diagnostic network. There is no default
+# target.
 repositories: []
 credentials: {}
 permissions:

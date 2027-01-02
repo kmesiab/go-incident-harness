@@ -37,6 +37,15 @@ file keeps `network: none`; attach an operator-provisioned diagnostic
 network only when live advisory lookups are needed, and scope its
 destinations as above.
 
+The optional mobile image adds Android decompilers (`jadx`, `apktool`) and iOS
+Mach-O tools (`ktool`, `plistutil`) on top of the Ghidra stage. Treat the
+audited app, its resources and all decompiled output as untrusted. Unlike the
+reverse-engineer and bug-bounty launch files, the mobile launch file defaults to
+`network: diagnostics` so the auditor can fetch the target app and advisory
+data; that network is only a name, so provision it with enforced DNS/egress
+restrictions and metadata blocking as above, or use `network: none` for an
+offline audit of an app baked into a derived image.
+
 ## Worker permissions
 
 The example explicitly selects `root` and `sentinel: auto`. Review both before

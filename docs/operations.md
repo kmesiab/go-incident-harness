@@ -157,15 +157,24 @@ make mobile-inventory
 ./bin/incident run --config personas/mobile-audit.yaml --task 'Audit the APK in your workspace: list requested permissions, trace every data-collection and off-device egress path, identify third-party SDKs and their versions, and report each finding as confirmed or unconfirmed.'
 ```
 
-The shipped file names no target: drop the `.apk` or `.ipa` into the workspace
-before the run, or let the auditor fetch it over the diagnostic network from a
-mirror. The image builds on the Ghidra stage (JDK 25 and `analyzeHeadless`,
-which reads both Android native `.so` libraries and iOS Mach-O) and adds
-SHA-256-pinned `jadx` and `apktool` for Android plus `ktool` and `plistutil`
-for iOS. The [instructions](../prompts/mobile-audit.md) tell the model to
-decompile, trace each collection and send to file and line, cross-reference SDK
-versions against the advisory record, and report privately under the same
-strict disclosure rule as the bug-bounty persona.
+The shipped file names no target. The worker's `/workspace` is a fresh tmpfs
+with no host files copied in, so supply the app one of two ways: bake the
+`.apk`/`.ipa` into a derived image (`FROM incident-worker:mobile`, `COPY` it to
+a readable path outside `/workspace` and `/tmp`) and name that path in the task,
+or give a download URL in the task and let the auditor fetch it over the
+diagnostic network. The image builds on the Ghidra stage (JDK 25 and
+`analyzeHeadless`, which reads both Android native `.so` libraries and iOS
+Mach-O) and adds SHA-256-pinned `jadx` and `apktool` for Android plus `ktool`
+and `plistutil` for iOS. The [instructions](../prompts/mobile-audit.md) tell the
+model to decompile (including Android split/feature APKs), trace each collection
+and send to file and line, cross-reference SDK versions against the advisory
+record, and report each finding as confirmed or unconfirmed.
+
+Like the other remote-capable personas, the default `diagnostics` network is
+only a name: the operator must provision it with enforced DNS/egress
+restrictions and metadata blocking outside the harness (see the Host and network
+section). Use `network: none` for an offline audit of an app baked into a derived
+image.
 
 iOS support is bounded by encryption, not by tooling. App Store `.ipa`
 binaries are FairPlay-encrypted (`LC_ENCRYPTION_INFO` `cryptid 1`) and cannot
