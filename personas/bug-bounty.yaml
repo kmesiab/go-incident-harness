@@ -12,9 +12,11 @@ environment:
   workspace_scratch_mib: 2048
   tmp_scratch_mib: 512
   shell: /bin/bash
-  # Defaults to none. Attach an operator-provisioned diagnostic network for
-  # live OSV/GHSA/NVD lookups; osv-scanner can also run against a local DB.
-  network: none
+  # Defaults to an operator-provisioned diagnostic network named diagnostics for
+  # live OSV/GHSA/NVD lookups and for fetching the target. The operator must
+  # create that network first (docker network create diagnostics). Set
+  # network: none to run fully offline; osv-scanner can run against a local DB.
+  network: diagnostics
   packages: []
   tools: [gcc, clang, make, valgrind, osv-scanner, file]
 # The operator points the hunter at the target to audit; the harness checks it
