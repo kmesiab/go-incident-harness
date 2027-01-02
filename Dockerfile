@@ -172,6 +172,23 @@ RUN curl -fsSL --retry 3 "$JADX_URL" -o /tmp/jadx.zip \
     && ln -s /opt/jadx/bin/jadx /usr/local/bin/jadx \
     && chmod -R a+rX /opt/jadx /opt/apktool \
     && for tool in jadx apktool java file objdump readelf analyzeHeadless; do command -v "$tool" || exit 1; done
+# iOS static-analysis toolchain. ktool (PyPI k2l) parses Mach-O binaries, dumps
+# Objective-C class headers, and reads the LC_ENCRYPTION_INFO load command so the
+# auditor can tell an unencrypted binary from a FairPlay-encrypted App Store
+# binary; plistutil converts binary Info.plist to XML. Ghidra (from the base
+# stage) disassembles unencrypted Mach-O. App Store binaries are FairPlay
+# encrypted and cannot be decompiled without a jailbroken device to dump them.
+# Python packages are pinned by hash in requirements-ios.txt and installed with
+# --require-hashes into a dedicated venv.
+COPY requirements-ios.txt /tmp/requirements-ios.txt
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3-pip python3-venv libplist-utils \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv /opt/ktool \
+    && /opt/ktool/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-ios.txt \
+    && ln -s /opt/ktool/bin/ktool /usr/local/bin/ktool \
+    && rm /tmp/requirements-ios.txt \
+    && for tool in ktool plistutil; do command -v "$tool" || exit 1; done
 USER 10001:10001
 
 

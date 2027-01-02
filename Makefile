@@ -74,4 +74,4 @@ bughunter-inventory: bughunter-image
 mobile-image:
 	"$(DOCKER)" build --target mobile -t $(MOBILE_IMAGE) .
 mobile-inventory: mobile-image
-	"$(DOCKER)" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /workspace:rw,nosuid,nodev,exec,uid=10001,gid=10001,mode=0700 --tmpfs /tmp:rw,nosuid,nodev,exec --entrypoint /bin/bash $(MOBILE_IMAGE) -ec 'test "$$(id -u)" = 10001; for tool in jadx apktool java file objdump readelf analyzeHeadless rg; do command -v "$$tool"; done; jadx --version; apktool --version; java -version'
+	"$(DOCKER)" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /workspace:rw,nosuid,nodev,exec,uid=10001,gid=10001,mode=0700 --tmpfs /tmp:rw,nosuid,nodev,exec --entrypoint /bin/bash $(MOBILE_IMAGE) -ec 'test "$$(id -u)" = 10001; for tool in jadx apktool ktool plistutil java file objdump readelf analyzeHeadless rg; do command -v "$$tool"; done; jadx --version; apktool --version; ktool --help >/dev/null && echo ktool-ok; plistutil --version 2>/dev/null || true; java -version'

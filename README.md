@@ -34,9 +34,9 @@ operator describes the job and equips the workstation in YAML.
 | Setting | [Incident response](harness.example.yaml) | [Reverse engineering](personas/reverse-engineer.yaml) | [Bug-bounty hunting](personas/bug-bounty.yaml) | [Mobile auditing](personas/mobile-audit.yaml) |
 | --- | --- | --- | --- | --- |
 | `agent.role` | Senior DevOps Engineer | Reverse Engineer | Bug Bounty Hunter | Mobile App Auditor |
-| `agent.instructions` | [Reproduce the problem and test a fix](prompts/incident.md) | [Inspect the binary and cross-check the findings](prompts/reverse-engineer.md) | [Prove the flaw, pin the versions, disclose privately](prompts/bug-bounty.md) | [Decompile the APK and trace data egress](prompts/mobile-audit.md) |
+| `agent.instructions` | [Reproduce the problem and test a fix](prompts/incident.md) | [Inspect the binary and cross-check the findings](prompts/reverse-engineer.md) | [Prove the flaw, pin the versions, disclose privately](prompts/bug-bounty.md) | [Decompile the app and trace data egress](prompts/mobile-audit.md) |
 | `environment.image` | `incident-worker:local` | `incident-worker:ghidra` | `incident-worker:bughunter` | `incident-worker:mobile` |
-| `environment.tools` | No extra probes | Check for `analyzeHeadless`, `ghidra-analyze`, `java` and `file` | Check for `gcc`, `clang`, `make`, `valgrind`, `osv-scanner` and `file` | Check for `jadx`, `apktool`, `java`, `file` and `analyzeHeadless` |
+| `environment.tools` | No extra probes | Check for `analyzeHeadless`, `ghidra-analyze`, `java` and `file` | Check for `gcc`, `clang`, `make`, `valgrind`, `osv-scanner` and `file` | Check for `jadx`, `apktool`, `ktool`, `plistutil`, `java`, `file` and `analyzeHeadless` |
 
 The image supplies the software. The harness checks for the listed
 executables and gives the model one tool, `command`, with a single

@@ -6,6 +6,7 @@ on:
       - Dockerfile
       - .dockerignore
       - Makefile
+      - requirements-ios.txt
       - .github/workflows/mobile-image.yml
   workflow_dispatch:
 permissions:

@@ -19,10 +19,10 @@ environment:
   # network: none to audit only an APK already placed in the workspace.
   network: diagnostics
   packages: []
-  tools: [jadx, apktool, java, file, analyzeHeadless, rg]
-# The operator supplies the APK to audit: either drop the .apk into the workspace
-# before the run, or let the auditor fetch it over the diagnostic network from a
-# mirror. There is no default target.
+  tools: [jadx, apktool, ktool, plistutil, java, file, analyzeHeadless, rg]
+# The operator supplies the app to audit: either drop the .apk (Android) or .ipa
+# (iOS) into the workspace before the run, or let the auditor fetch it over the
+# diagnostic network from a mirror. There is no default target.
 repositories: []
 credentials: {}
 permissions:
