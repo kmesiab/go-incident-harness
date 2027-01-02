@@ -32,7 +32,19 @@ gcc -g -fsanitize=address,undefined suspect.c -o suspect && ./suspect <input>
 clang -g -fsanitize=fuzzer,address harness.c -o fuzz && ./fuzz -runs=1000000
 ```
 
-Size the input buffer exactly so the sanitizer sees a one-byte over-read.
+Reproduce the flaw with the same buffer the real callers hand the code:
+the same allocation size, and the same terminator, length prefix or
+trailing bytes every reachable caller guarantees. Minimize the harness,
+not the allocation contract. A sanitizer fires on any access outside the
+allocation as you built it, which is a real flaw only if that access is
+reachable with the invariants the callers actually hold. If the only way
+to make the sanitizer report is to drop a terminator, shorten a
+length-prefixed buffer, or remove padding the callers always provide, you
+have built a reproducer artifact, not a finding: say so and do not report
+it. Before you call it a flaw, trace the buffer from its allocation through
+every caller to the access and confirm the out-of-bounds byte is reachable
+with those invariants intact.
+
 For a binary you cannot recompile, run it under `valgrind`. Record the
 exact command, the input, and the sanitizer's own output.
 
