@@ -33,9 +33,10 @@ before approving commands.
 The optional bug-bounty image adds compilers, sanitizers and a pinned
 `osv-scanner` so the worker can reproduce a candidate flaw at runtime. Treat
 the audited source and every reproducer as untrusted. The bug-bounty launch
-file keeps `network: none`; attach an operator-provisioned diagnostic
-network only when live advisory lookups are needed, and scope its
-destinations as above.
+file defaults to `network: diagnostics`, an operator-provisioned diagnostic
+network for live advisory lookups and for fetching the target. The operator
+must create that network before running and scope its destinations as above.
+Set `network: none` to run fully offline.
 
 ## Worker permissions
 

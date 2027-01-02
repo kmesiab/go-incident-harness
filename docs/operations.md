@@ -139,9 +139,11 @@ The image carries GCC, Clang, make, Valgrind and `osv-scanner`. The
 [instructions](../prompts/bug-bounty.md) tell the model to compile the
 suspect code with AddressSanitizer or libFuzzer and run it, bisect release
 tags to pin the range, and report privately under a strict disclosure rule.
-The launch file keeps `network: none`; attach an operator-provisioned
-diagnostic network for live OSV, GHSA and NVD lookups, or run `osv-scanner`
-against a local database.
+The launch file defaults to `network: diagnostics`, an operator-provisioned
+diagnostic network for live OSV, GHSA and NVD lookups and for fetching the
+target. The operator must create that network before running
+(`docker network create diagnostics`). Set `network: none` to run fully
+offline; `osv-scanner` can run against a local database.
 
 ## Run and recovery
 
