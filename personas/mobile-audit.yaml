@@ -1,0 +1,44 @@
+version: 1
+sentinel: auto
+agent:
+  role: Mobile App Auditor
+  model: deepseek/deepseek-v4-pro
+  instructions: ../prompts/mobile-audit.md
+environment:
+  image: incident-worker:mobile
+  user: incident
+  workspace: /workspace
+  # Decompilation is I/O- and memory-heavy (jadx holds the whole DEX); larger
+  # than the 512/128 defaults.
+  workspace_scratch_mib: 3072
+  tmp_scratch_mib: 1024
+  shell: /bin/bash
+  # Defaults to an operator-provisioned network named diagnostics, for fetching
+  # the target app and SDK/CVE advisory lookups. The operator must create it and
+  # enforce DNS/egress restrictions outside the harness (block metadata services
+  # and unrelated hosts); a bare `docker network create` does not restrict
+  # destinations. See docs/security.md. Set network: none for an offline audit of
+  # an app baked into a derived image.
+  network: diagnostics
+  packages: []
+  tools: [jadx, apktool, ktool, plistutil, java, file, analyzeHeadless, rg]
+# The operator supplies the app to audit. The worker's /workspace is a fresh
+# tmpfs with no host files copied in, so either bake the .apk/.ipa into a derived
+# image (FROM incident-worker:mobile, COPY it to a path outside /workspace and
+# /tmp) and name that path in the task, or give a download URL in the task and
+# let the auditor fetch it over the diagnostic network. There is no default
+# target.
+repositories: []
+credentials: {}
+permissions:
+  mode: read-only
+limits:
+  timeout: 45m
+  max_iterations: 60
+  max_output_bytes: 262144
+storage:
+  driver: sqlite
+  path: ../data/runs.db
+output:
+  format: markdown
+  directory: ../reports

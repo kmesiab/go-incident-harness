@@ -23,19 +23,20 @@ That change of direction is why we keep the investigation strategy out of
 the harness. The model can follow the evidence without waiting for a
 developer to anticipate each possible explanation.
 
-### Three personas, one terminal interface
+### Four personas, one terminal interface
 
 We [added the reverse engineer](https://github.com/kmesiab/go-incident-harness/pull/9)
-without changing a line of Go, then the bug-bounty hunter the same way.
-All three personas use `incident run`. The
+without changing a line of Go, then the bug-bounty hunter, then the
+mobile app auditor, each the same way.
+All four personas use `incident run`. The
 operator describes the job and equips the workstation in YAML.
 
-| Setting | [Incident response](harness.example.yaml) | [Reverse engineering](personas/reverse-engineer.yaml) | [Bug-bounty hunting](personas/bug-bounty.yaml) |
-| --- | --- | --- | --- |
-| `agent.role` | Senior DevOps Engineer | Reverse Engineer | Bug Bounty Hunter |
-| `agent.instructions` | [Reproduce the problem and test a fix](prompts/incident.md) | [Inspect the binary and cross-check the findings](prompts/reverse-engineer.md) | [Prove the flaw, pin the versions, disclose privately](prompts/bug-bounty.md) |
-| `environment.image` | `incident-worker:local` | `incident-worker:ghidra` | `incident-worker:bughunter` |
-| `environment.tools` | No extra probes | Check for `analyzeHeadless`, `ghidra-analyze`, `java` and `file` | Check for `gcc`, `clang`, `make`, `valgrind`, `osv-scanner` and `file` |
+| Setting | [Incident response](harness.example.yaml) | [Reverse engineering](personas/reverse-engineer.yaml) | [Bug-bounty hunting](personas/bug-bounty.yaml) | [Mobile auditing](personas/mobile-audit.yaml) |
+| --- | --- | --- | --- | --- |
+| `agent.role` | Senior DevOps Engineer | Reverse Engineer | Bug Bounty Hunter | Mobile App Auditor |
+| `agent.instructions` | [Reproduce the problem and test a fix](prompts/incident.md) | [Inspect the binary and cross-check the findings](prompts/reverse-engineer.md) | [Prove the flaw, pin the versions, disclose privately](prompts/bug-bounty.md) | [Decompile the app and trace data egress](prompts/mobile-audit.md) |
+| `environment.image` | `incident-worker:local` | `incident-worker:ghidra` | `incident-worker:bughunter` | `incident-worker:mobile` |
+| `environment.tools` | No extra probes | Check for `analyzeHeadless`, `ghidra-analyze`, `java` and `file` | Check for `gcc`, `clang`, `make`, `valgrind`, `osv-scanner` and `file` | Check for `jadx`, `apktool`, `ktool`, `plistutil`, `java`, `file` and `analyzeHeadless` |
 
 The image supplies the software. The harness checks for the listed
 executables and gives the model one tool, `command`, with a single

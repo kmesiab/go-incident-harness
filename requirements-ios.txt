@@ -1,0 +1,17 @@
+# Pinned iOS static-analysis toolchain for the mobile persona image.
+# ktool (PyPI: k2l) parses Mach-O, dumps Objective-C class headers, and reads
+# the LC_ENCRYPTION_INFO load command so the auditor can tell an unencrypted
+# binary from a FairPlay-encrypted App Store binary. setuptools is pinned < 81
+# because ktool 2.0.0 imports the (deprecated) pkg_resources at runtime.
+# Regenerate with: pip download k2l==2.0.0 setuptools==80.9.0
+
+k2l==2.0.0 \
+    --hash=sha256:029dc75e1715f0ce0f0893adf413cbaf834dca3234d8658cf47100c19342a063
+kimg4==0.1.1 \
+    --hash=sha256:681f0765ee5df41aa79a1e9f3ba3db06137dd75bcf0896cc8223368caf004107
+pyaes==1.6.1 \
+    --hash=sha256:02c1b1405c38d3c370b085fb952dd8bea3fadcee6411ad99f312cc129c536d8f
+Pygments==2.21.1 \
+    --hash=sha256:25abec17e464ad42ce80606a0f2f9d9097c59868e168ec41f28620c1d74f15e6
+setuptools==80.9.0 \
+    --hash=sha256:062d34222ad13e0cc312a4c02d73f059e86a4acbfbdea8f8f76b28c99f306922

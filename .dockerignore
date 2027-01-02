@@ -2,6 +2,8 @@
 # Do not send local YAML, evidence, credentials, or repository history to Docker.
 **
 !Dockerfile
+# iOS toolchain pin, COPYed into the mobile target.
+!requirements-ios.txt
 !worker/
 worker/**
 !worker/playwright/
