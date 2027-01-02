@@ -144,5 +144,36 @@ RUN curl -fsSL --retry 3 "$OSV_SCANNER_URL" -o /usr/local/bin/osv-scanner \
     && for tool in gcc clang make valgrind osv-scanner file objdump readelf; do command -v "$tool" || exit 1; done
 USER 10001:10001
 
+# Optional Android decompile/audit workstation for the mobile-audit persona.
+# docker build --target mobile -t incident-worker:mobile .
+# Builds on the ghidra stage (JDK 25 + headless Ghidra for native .so libraries)
+# and adds jadx (DEX -> Java) and apktool (resources, smali, AndroidManifest).
+# Both archives are pinned by SHA-256. The harness treats each as an ordinary
+# CLI tool. No Android SDK, emulator or device: static decompilation only.
+FROM ghidra AS mobile
+USER root
+ARG JADX_VERSION=1.5.7
+ARG JADX_SHA256=1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3
+# Bump JADX_VERSION and JADX_SHA256 together; the URL derives from the version.
+ARG JADX_URL=https://github.com/skylot/jadx/releases/download/v${JADX_VERSION}/jadx-${JADX_VERSION}.zip
+ARG APKTOOL_VERSION=3.1.0
+ARG APKTOOL_SHA256=3f842b204c9f4a6ace43bf6faa67edb7d2b2f816b62c64242332d87554864713
+# Bump APKTOOL_VERSION and APKTOOL_SHA256 together; the URL derives from the version.
+ARG APKTOOL_URL=https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar
+RUN curl -fsSL --retry 3 "$JADX_URL" -o /tmp/jadx.zip \
+    && echo "$JADX_SHA256  /tmp/jadx.zip" | sha256sum -c - \
+    && mkdir -p /opt/jadx /opt/apktool \
+    && unzip -q /tmp/jadx.zip -d /opt/jadx \
+    && rm /tmp/jadx.zip \
+    && curl -fsSL --retry 3 "$APKTOOL_URL" -o /opt/apktool/apktool.jar \
+    && echo "$APKTOOL_SHA256  /opt/apktool/apktool.jar" | sha256sum -c - \
+    && printf '#!/bin/bash\nexec java -jar /opt/apktool/apktool.jar "$@"\n' > /usr/local/bin/apktool \
+    && chmod 0755 /usr/local/bin/apktool \
+    && ln -s /opt/jadx/bin/jadx /usr/local/bin/jadx \
+    && chmod -R a+rX /opt/jadx /opt/apktool \
+    && for tool in jadx apktool java file objdump readelf analyzeHeadless; do command -v "$tool" || exit 1; done
+USER 10001:10001
+
+
 # Keep the default build lean and portable for isolated diagnostics/CI.
 FROM base AS minimal

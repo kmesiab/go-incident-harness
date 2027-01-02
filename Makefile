@@ -4,6 +4,7 @@ IMAGE ?= incident-worker:local
 BROWSER_IMAGE ?= incident-worker:browser
 GHIDRA_IMAGE ?= incident-worker:ghidra
 BUGHUNTER_IMAGE ?= incident-worker:bughunter
+MOBILE_IMAGE ?= incident-worker:mobile
 
 .PHONY: build test vet race check worker-image browser-image integration
 build:
@@ -68,3 +69,9 @@ bughunter-image:
 	"$(DOCKER)" build --target bughunter -t $(BUGHUNTER_IMAGE) .
 bughunter-inventory: bughunter-image
 	"$(DOCKER)" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /workspace:rw,nosuid,nodev,exec,uid=10001,gid=10001,mode=0700 --tmpfs /tmp:rw,nosuid,nodev,exec --entrypoint /bin/bash $(BUGHUNTER_IMAGE) -ec 'test "$$(id -u)" = 10001; for tool in gcc clang make valgrind osv-scanner file objdump readelf; do command -v "$$tool"; done; osv-scanner --version; cd /tmp; printf "int main(int c,char**v){char b[1];__builtin_memcpy(b,v[0],2);return b[0];}\n" > t.c; gcc -g -fsanitize=address,undefined t.c -o tg; clang -g -fsanitize=address,undefined t.c -o tc; ASAN_OPTIONS=detect_leaks=0 ./tg x 2>&1 | grep -q "AddressSanitizer: stack-buffer-overflow" || { echo "gcc asan FAILED"; exit 1; }; echo "gcc asan OK"; ASAN_OPTIONS=detect_leaks=0 ./tc x 2>&1 | grep -q "AddressSanitizer: stack-buffer-overflow" || { echo "clang asan FAILED"; exit 1; }; echo "clang asan OK"'
+
+.PHONY: mobile-image mobile-inventory
+mobile-image:
+	"$(DOCKER)" build --target mobile -t $(MOBILE_IMAGE) .
+mobile-inventory: mobile-image
+	"$(DOCKER)" run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /workspace:rw,nosuid,nodev,exec,uid=10001,gid=10001,mode=0700 --tmpfs /tmp:rw,nosuid,nodev,exec --entrypoint /bin/bash $(MOBILE_IMAGE) -ec 'test "$$(id -u)" = 10001; for tool in jadx apktool java file objdump readelf analyzeHeadless rg; do command -v "$$tool"; done; jadx --version; apktool --version; java -version'

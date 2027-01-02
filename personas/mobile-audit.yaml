@@ -1,0 +1,39 @@
+version: 1
+sentinel: auto
+agent:
+  role: Mobile App Auditor
+  model: deepseek/deepseek-v4-pro
+  instructions: ../prompts/mobile-audit.md
+environment:
+  image: incident-worker:mobile
+  user: incident
+  workspace: /workspace
+  # Decompilation is I/O- and memory-heavy (jadx holds the whole DEX); larger
+  # than the 512/128 defaults.
+  workspace_scratch_mib: 3072
+  tmp_scratch_mib: 1024
+  shell: /bin/bash
+  # Defaults to an operator-provisioned diagnostic network named diagnostics for
+  # fetching the target APK and for SDK/CVE advisory lookups. The operator must
+  # create that network first (docker network create diagnostics). Set
+  # network: none to audit only an APK already placed in the workspace.
+  network: diagnostics
+  packages: []
+  tools: [jadx, apktool, java, file, analyzeHeadless, rg]
+# The operator supplies the APK to audit: either drop the .apk into the workspace
+# before the run, or let the auditor fetch it over the diagnostic network from a
+# mirror. There is no default target.
+repositories: []
+credentials: {}
+permissions:
+  mode: read-only
+limits:
+  timeout: 45m
+  max_iterations: 60
+  max_output_bytes: 262144
+storage:
+  driver: sqlite
+  path: ../data/runs.db
+output:
+  format: markdown
+  directory: ../reports

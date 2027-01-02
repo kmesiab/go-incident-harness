@@ -46,8 +46,9 @@ default to `--config harness.yaml`. Use `./bin/incident run --help` to list run 
 | `make enterprise-inventory` | `incident-worker:enterprise` | Base tools plus Azure CLI, Terraform and mongosh. Builds and checks the Linux amd64 image. |
 | `make ghidra-inventory` | `incident-worker:ghidra` | Base tools plus Ghidra 12.2, JDK 25, `analyzeHeadless` and the headless export helpers. Builds and checks the Linux amd64 image. |
 | `make bughunter-inventory` | `incident-worker:bughunter` | Base tools plus GCC, Clang, make, Valgrind and a SHA-256-pinned `osv-scanner`. Builds the Linux amd64 image and checks that both sanitizer toolchains catch an overflow. |
+| `make mobile-inventory` | `incident-worker:mobile` | Ghidra tools plus SHA-256-pinned `jadx` (DEX to Java) and `apktool` (resources and smali). Builds the Linux amd64 image and checks the decompilers run. |
 
-The browser, enterprise, Ghidra and bug-bounty targets extend the base independently. To use the
+The browser, enterprise, Ghidra, bug-bounty and mobile targets extend the base independently. To use the
 browser image, replace the whole `environment` block with the following.
 This example permits local browser work without outbound access.
 
@@ -142,6 +143,33 @@ tags to pin the range, and report privately under a strict disclosure rule.
 The launch file keeps `network: none`; attach an operator-provisioned
 diagnostic network for live OSV, GHSA and NVD lookups, or run `osv-scanner`
 against a local database.
+
+## Mobile persona
+
+The mobile auditor decompiles an Android app and traces what user data it
+collects and where that data goes, separating confirmed egress from static
+suspicions. Build the workstation, point the persona at an APK, then launch it:
+
+```
+make mobile-inventory
+./bin/incident validate --config personas/mobile-audit.yaml
+./bin/incident run --config personas/mobile-audit.yaml --task 'Audit the APK in your workspace: list requested permissions, trace every data-collection and off-device egress path, identify third-party SDKs and their versions, and report each finding as confirmed or unconfirmed.'
+```
+
+The shipped file names no target: drop the `.apk` into the workspace before the
+run, or let the auditor fetch it over the diagnostic network from a mirror. The
+image builds on the Ghidra stage (JDK 25 and `analyzeHeadless` for native
+`.so` libraries) and adds SHA-256-pinned `jadx` and `apktool`. The
+[instructions](../prompts/mobile-audit.md) tell the model to decompile with
+both tools, trace each collection and send to file and line, cross-reference
+SDK versions against the advisory record, and report privately under the same
+strict disclosure rule as the bug-bounty persona.
+
+This is static analysis only. The image ships no Android SDK, emulator or
+device, so the model cannot observe traffic at runtime; it labels any egress it
+cannot dynamically confirm as unconfirmed. The launch file defaults to the
+`diagnostics` network for fetching the APK and advisory lookups; set
+`network: none` to audit an APK already present in the workspace offline.
 
 ## Run and recovery
 
@@ -305,5 +333,6 @@ replay and a container cleanup check. `make verify` runs both sets of checks.
 `make vuln-check inventory` and collects coverage. The [enterprise image
 workflow](../.github/workflows/enterprise-image.yml), [Ghidra image
 workflow](../.github/workflows/ghidra-image.yml) and [bug-bounty image
-workflow](../.github/workflows/bughunter-image.yml) run separately on
+workflow](../.github/workflows/bughunter-image.yml) and [mobile image
+workflow](../.github/workflows/mobile-image.yml) run separately on
 selected changes to main or manual dispatch.
